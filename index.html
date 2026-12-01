@@ -1770,11 +1770,13 @@ async function pendBrz(p, acao, volta){
 // pendências da fazenda: ficam até serem marcadas como resolvidas
 // manejos (sessões de curral) ainda abertos há mais de 1 dia, em qualquer fazenda (última situação gravada de cada manejo)
 async function manejosAbertos(){
-  try { const ini = new Date(Date.now() - 120 * 864e5).toISOString();
-    const L = await todas(() => sb.from('manejo_versoes').select('manejo_id,fazenda_id,nome,status,animais,criado_em').in('fazenda_id', E.todas ? E.todas.ids : [E.fazenda.id]).gte('criado_em', ini).order('criado_em'));
-    const M = {}; L.forEach(v => { const x = M[v.manejo_id] ??= {ini:v.criado_em}; Object.assign(x, {nome:v.nome, status:v.status, animais:v.animais, fazenda_id:v.fazenda_id, ult:v.criado_em}); });
-    return Object.values(M).filter(x => !/finaliz|exclu|cancel|conclu/i.test(x.status || '') && Date.now() - new Date(x.ini) > 864e5)
-      .map(x => ({...x, dias:Math.floor((Date.now() - new Date(x.ini)) / 864e5)})).sort((a, b) => b.dias - a.dias);
+  try { const ids = E.todas ? E.todas.ids : [E.fazenda.id], out = [];
+    await Promise.all(ids.map(async fid => { let N = []; try { N = await NUVEM_MAN.listar(fid); } catch(e) {}
+      N.forEach(x => { const st = String(x.status || ''); if (x.fim || /finaliz|conclu|exclu/i.test(st)) return;
+        if (!((x.animais || []).length || x.iniciada || x.etapa === 'animais')) return; // só o que chegou na execução
+        const ini = x.criado_em || x.criado || (x.data ? x.data + 'T12:00:00' : x.atualizado); if (!ini || Date.now() - new Date(ini) <= 864e5) return;
+        out.push({nome:x.nome, fazenda_id:fid, ini, animais:(x.animais || []).length, dias:Math.floor((Date.now() - new Date(ini)) / 864e5)}); }); }));
+    return out.sort((a, b) => b.dias - a.dias);
   } catch(e) { return []; } }
 async function telaPendencias(){
   $('#corpo').innerHTML = '<div class="vazio">Carregando…</div>';
@@ -1832,7 +1834,7 @@ const brNorm = b => String(b || '').trim().toUpperCase().replace(/^0+(?=\d)/, ''
 async function telaPainelReb(){
   $('#corpo').innerHTML = `<div class="topo"><button class="voltar" id="volta">←</button><h2>Painel do rebanho</h2><button class="btn sec" id="csv">Exportar planilha</button></div><div id="pr" class="vazio">Carregando…</div>`;
   $('#volta').onclick = () => ir('inicio');
-  const ids = E.todas ? E.todas.ids : [E.fazenda.id], fid = E.fazenda.id, hoje = hojeISO(), mes = hoje.slice(0, 8) + '01', c90 = new Date(Date.now() - 90 * 864e5).toISOString().slice(0, 10), c120 = new Date(Date.now() - 120 * 864e5).toISOString().slice(0, 10);
+  const ids = E.todas ? E.todas.ids : [E.fazenda.id], fid = E.fazenda.id, hoje = hojeISO(), mes = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10), c90 = new Date(Date.now() - 90 * 864e5).toISOString().slice(0, 10), c120 = new Date(Date.now() - 120 * 864e5).toISOString().slice(0, 10);
   const [lotes, cats, areas, anis, ops, pes] = await Promise.all([carregarLotes(),
     todas(() => sb.from('categorias_manejo').select('id,nome,sexo').eq('fazenda_id', fid)),
     todas(() => sb.from('areas').select('id,fazenda_id,hectares,area_efetiva_pct,ativo,tipo_uso').eq('fazenda_id', fid)),
@@ -1863,8 +1865,8 @@ async function telaPainelReb(){
     <td class="num">${c.gN ? fmtNum(c.gS / c.gN, 3) : '–'}</td><td class="num">${n0(c.nasc)}</td><td class="num">${n0(c.mort)}</td><td class="num">${c.cab && c.mort ? fmtNum(c.mort / c.cab * 100, 2) + '%' : '–'}</td>
     <td class="num">${n0(c.semP)}</td><td class="num">${n0(c.dup)}</td></tr>`;
   const semCat = {}; semP.forEach(a => { const n = catNome[a.categoria_id] || 'Sem categoria'; (semCat[n] ??= {})[a.fazenda_id] = (semCat[n][a.fazenda_id] || 0) + 1; });
-  const mesNome = new Date(hoje + 'T12:00:00').toLocaleDateString('pt-BR', {month:'long'});
-  $('#pr').className = ''; $('#pr').innerHTML = `
+  const mesNome = '30 dias';
+  if (!$('#pr')) return; $('#pr').className = ''; $('#pr').innerHTML = `
     <div class="secao">Rebanho por categoria e fazenda</div>
     <div class="tabela tabCentro"><table><thead><tr><th style="text-align:left!important">Categoria</th>${F.map(f => `<th class="num">${esc(f.nome)}</th>`).join('')}<th class="num">Total</th></tr></thead><tbody>
       ${catsOrd.map(n => `<tr><td style="text-align:left!important;color:${catSexo[n] === 'F' ? '#c62828' : catSexo[n] === 'M' ? '#1565c0' : 'inherit'};font-weight:700">${esc(n)}</td>${F.map(f => `<td class="num">${M[n][f.id] ? fmtNum(M[n][f.id], 0) : '–'}</td>`).join('')}<td class="num"><b>${fmtNum(totCat(n), 0)}</b></td></tr>`).join('')}
@@ -1872,13 +1874,13 @@ async function telaPainelReb(){
     <div class="secao">Comparativo entre as fazendas</div>
     <div class="tabela tabCentro"><table><thead><tr><th style="text-align:left!important">Fazenda</th><th class="num">Cabeças</th><th class="num">Área efet. (ha)</th><th class="num">UA/ha</th><th class="num">GMD (kg/dia)</th><th class="num">Nasc. (${esc(mesNome)})</th><th class="num">Mortes (${esc(mesNome)})</th><th class="num">Mortalidade</th><th class="num">Sem pesagem &gt; 90 dias</th><th class="num">Brincos duplicados</th></tr></thead><tbody>
       ${F.map(f => linhaC(f.nome, C[f.id])).join('')}${F.length > 1 ? linhaC('Total', T, true) : ''}</tbody></table></div>
-    <div class="rodape">GMD: média dos animais pesados nos últimos 120 dias (primeira e última pesagem, mínimo 7 dias de ganho). Mortalidade: mortes do mês sobre o rebanho atual. Brincos duplicados: o mesmo brinco ativo em mais de um animal (veja em Individuais › Brincos duplicados).</div>
+    <div class="rodape">GMD: média dos animais pesados nos últimos 120 dias (primeira e última pesagem, mínimo 7 dias de ganho). Nascimentos, mortes e mortalidade: últimos 30 dias (mortes sobre o rebanho atual). Brincos duplicados: o mesmo brinco ativo em mais de um animal (veja em Individuais › Brincos duplicados).</div>
     <div class="secao">Animais com brinco sem pesagem há mais de 90 dias</div>
     ${Object.keys(semCat).length ? `<div class="tabela tabCentro"><table><thead><tr><th style="text-align:left!important">Categoria</th>${F.map(f => `<th class="num">${esc(f.nome)}</th>`).join('')}<th class="num">Total</th></tr></thead><tbody>
       ${Object.keys(semCat).sort((a, b) => a.localeCompare(b, 'pt')).map(n => `<tr><td style="text-align:left!important;font-weight:700">${esc(n)}</td>${F.map(f => `<td class="num">${semCat[n][f.id] ? fmtNum(semCat[n][f.id], 0) : '–'}</td>`).join('')}<td class="num"><b>${fmtNum(F.reduce((s0, f) => s0 + (semCat[n][f.id] || 0), 0), 0)}</b></td></tr>`).join('')}</tbody></table></div>
       <div class="rodape">O peso projetado desses animais fica menos confiável; vale programar uma pesagem.</div>` : '<div class="vazio">Todos os animais com brinco foram pesados nos últimos 90 dias.</div>'}`;
   $('#csv').onclick = () => baixarCSV('Painel do rebanho', ['Categoria', ...F.map(f => f.nome), 'Total'], [...catsOrd.map(n => [n, ...F.map(f => M[n][f.id] || 0), totCat(n)]), ['Total', ...F.map(f => totF(f.id)), totGeral], [],
-    ['Fazenda','Cabeças','Área efet. (ha)','UA/ha','GMD (kg/dia)','Nascimentos no mês','Mortes no mês','Mortalidade (%)','Sem pesagem > 90 dias','Brincos duplicados'],
+    ['Fazenda','Cabeças','Área efet. (ha)','UA/ha','GMD (kg/dia)','Nascimentos (30 dias)','Mortes (30 dias)','Mortalidade (%)','Sem pesagem > 90 dias','Brincos duplicados'],
     ...F.map(f => { const c = C[f.id]; return [f.nome, c.cab, fmtNum(c.ha, 2), c.ha ? fmtNum(c.kg / 450 / c.ha, 2) : '', c.gN ? fmtNum(c.gS / c.gN, 3) : '', c.nasc, c.mort, c.cab ? fmtNum(c.mort / c.cab * 100, 2) : '', c.semP, c.dup]; })]);
 }
 // brincos ativos repetidos (no mesmo animal em duas fazendas, normalmente depois de uma transferência)
@@ -1889,7 +1891,7 @@ async function telaBrDup(){
   const porBr = {}; anis.forEach(a => { const b = brNorm(a.brinco); if (b) (porBr[b] ??= []).push(a); });
   const L = Object.values(porBr).filter(x => x.length > 1).sort((x, y) => String(x[0].brinco).localeCompare(String(y[0].brinco), 'pt', {numeric:true}));
   const rows = L.flatMap(x => x.map(a => [a.brinco, fzCurto(a.fazenda_id), B.areaPor[a.area_id] || '', B.catPor[a.categoria_id] || '', a.sexo === 'F' ? 'F' : a.sexo === 'M' ? 'M' : '', a.data_peso ? fmtData(String(a.data_peso).slice(0, 10) + 'T12:00:00') : '']));
-  $('#bd').className = ''; $('#bd').innerHTML = rows.length ? `<div class="rodape" style="margin:0 0 6px">${nAni(rows.length)} com brinco repetido (${L.length} brincos). Corrija dentro da fazenda: dê baixa no animal que já saiu ou edite o brinco.</div>
+  if (!$('#bd')) return; $('#bd').className = ''; $('#bd').innerHTML = rows.length ? `<div class="rodape" style="margin:0 0 6px">${nAni(rows.length)} com brinco repetido (${L.length} brincos). Corrija dentro da fazenda: dê baixa no animal que já saiu ou edite o brinco.</div>
     <div class="tabela"><table><thead><tr><th>Brinco</th><th>Fazenda</th><th>Área</th><th>Categoria</th><th class="cen">Sexo</th><th class="num">Última pesagem</th></tr></thead><tbody>
     ${rows.map((r, i) => `<tr${i && r[0] !== rows[i - 1][0] ? ' style="border-top:2px solid #2e6b34"' : ''}><td><b>${esc(r[0])}</b></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td><td>${esc(r[3])}</td><td class="cen">${r[4]}</td><td class="num">${r[5]}</td></tr>`).join('')}</tbody></table></div>`
     : '<div class="vazio">Nenhum brinco ativo repetido nas fazendas escolhidas.</div>';
@@ -1902,7 +1904,7 @@ async function telaTrfTransito(){
   const {data} = await sb.from('pendencias').select('*').eq('fazenda_id', E.fazenda.id).eq('resolvida', false).eq('tipo', 'Transferência').order('data');
   const L = (data || []).map(p => ({...p, dias:p.data ? Math.max(0, Math.floor((Date.now() - new Date(p.data + 'T12:00:00')) / 864e5)) : 0}));
   const rows = L.map(p => [p.data ? fmtData(p.data + 'T12:00:00') : '', p.dias, fzCurto(p.fazenda_id), p.titulo || '', p.quantidade || '', String(p.descricao || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()]);
-  $('#tt').className = ''; $('#tt').innerHTML = L.length ? `<div class="tabela"><table><thead><tr><th class="num">Data</th><th class="num">Dias parados</th><th>Fazenda de destino</th><th>Transferência</th><th class="num">Cabeças</th></tr></thead><tbody>
+  if (!$('#tt')) return; $('#tt').className = ''; $('#tt').innerHTML = L.length ? `<div class="tabela"><table><thead><tr><th class="num">Data</th><th class="num">Dias parados</th><th>Fazenda de destino</th><th>Transferência</th><th class="num">Cabeças</th></tr></thead><tbody>
     ${L.map(p => `<tr><td class="num">${p.data ? fmtData(p.data + 'T12:00:00') : ''}</td><td class="num" style="color:${p.dias > 2 ? '#c62828' : 'inherit'};font-weight:700">${p.dias}</td><td><b>${esc(fzCurto(p.fazenda_id))}</b></td><td>${esc(p.titulo || '')}</td><td class="num">${p.quantidade ? fmtNum(p.quantidade, 0) : ''}</td></tr>`).join('')}</tbody></table></div>
     <div class="rodape">A fazenda de destino confere e aceita em Pendências › Conferir e aceitar a transferência.</div>`
     : '<div class="vazio">Nenhuma transferência aguardando a fazenda de destino.</div>';
