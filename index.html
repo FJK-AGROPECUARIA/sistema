@@ -465,6 +465,13 @@ function todasCfg(){ const gid = (E.fazendas.find(f => f.sede_financeiro) || {})
   let sel = null; try { sel = JSON.parse(localStorage.getItem('fjk_todas_sel') || 'null'); } catch(e) {}
   const ids = Array.isArray(sel) ? sel.filter(id => todos.includes(id)) : todos;
   return {gid, todos, ids:ids.length ? ids : todos}; }
+let CAT_CANON = null;
+async function carregarCanon(){ const T = E.todas; if (!T) return; const k = T.todos.join(); CAT_CANON = null;
+  try { const L = await todas(() => sb.from('categorias_manejo').select('id,nome,fazenda_id').in('fazenda_id', T.todos).order('nome'));
+    const ordem = id => { const n = fzCurto(id); return (/parceria/i.test(n) ? 'z' : 'a') + n; };
+    L.sort((x, y) => ordem(x.fazenda_id).localeCompare(ordem(y.fazenda_id), 'pt'));
+    const porNome = {}, porId = {}, grupos = {}; L.forEach(c => { const n = semAcento(String(c.nome || '')).toUpperCase().trim(); const cn = porNome[n] ??= c.id; porId[c.id] = cn; (grupos[cn] ??= []).push(c.id); });
+    CAT_CANON = {k, porId, grupos}; } catch(e) { CAT_CANON = {k, porId:{}, grupos:{}}; } }
 (() => {
   const RPC_LER = ['brincos_por_area','lancamentos_excluiveis','manejo_origem_brincados','negociacoes_para_custo','tags_uso','ultima_data_lote'];
   const MSG = 'Na Gestão do grupo os dados de todas as fazendas são apenas para consulta. Faça o lançamento dentro da fazenda.';
@@ -472,6 +479,9 @@ function todasCfg(){ const gid = (E.fazendas.find(f => f.sede_financeiro) || {})
   const tab = b => { try { return String(b.url?.pathname || b.url || '').split('/').pop().split('?')[0]; } catch(e) { return ''; } };
   const qb = sb.from('fazendas'), fb = qb.select('id'), pQ = Object.getPrototypeOf(qb), pF = Object.getPrototypeOf(fb);
   // filtro da fazenda vira "fazendas escolhidas" (todas, por padrão)
+  const CATK = /^(categoria|categoria_destino|categoria_origem|proxima_categoria)_id$/, expCat = v => [...new Set([].concat(v).flatMap(x => CAT_CANON.grupos[CAT_CANON.porId[x] || x] || [x]))];
+  const in0 = pF.in; pF.in = function(c, v){ if (E.todas && CAT_CANON && CATK.test(c) && Array.isArray(v)) v = expCat(v); return in0.call(this, c, v); };
+  const eq1 = pF.eq; pF.eq = function(c, v){ if (E.todas && CAT_CANON && CATK.test(c) && v) return in0.call(this, c, expCat(v)); return eq1.call(this, c, v); };
   const eq0 = pF.eq; pF.eq = function(c, v){ const T = E.todas; if (T && c === 'fazenda_id' && v === T.gid && tab(this) !== 'fazenda_usuarios') return this.in('fazenda_id', T.ids); return eq0.call(this, c, v); };
   // áreas e módulos: traz também a fazenda, para mostrar "JK · Pasto 1"
   const sel0 = pQ.select; pQ.select = function(c, o){ if (E.todas && /^(areas|modulos)$/.test(tab(this)) && typeof c === 'string' && c.trim() !== '*' && !/(^|,)\s*fazenda_id\s*(,|$)/.test(c)) c = c + ',fazenda_id'; return sel0.call(this, c, o); };
@@ -480,10 +490,13 @@ function todasCfg(){ const gid = (E.fazendas.find(f => f.sede_financeiro) || {})
   const marca = (r, t) => { if (!r || typeof r !== 'object') return; const pre = id => { const n = fzCurto(id); return n ? n + ' · ' : ''; };
     const pf = (o, id) => { const x = pre(id); if (!x) return; ['codigo','nome'].forEach(k => { if (typeof o[k] === 'string' && !o[k].startsWith(x)) o[k] = x + o[k]; }); };
     if (/^(areas|modulos)$/.test(t) && r.fazenda_id) pf(r, r.fazenda_id);
-    if (r.areas && typeof r.areas === 'object' && !Array.isArray(r.areas) && r.fazenda_id) pf(r.areas, r.fazenda_id); };
+    if (r.areas && typeof r.areas === 'object' && !Array.isArray(r.areas) && r.fazenda_id) pf(r.areas, r.fazenda_id)
+    if (CAT_CANON) { const P = CAT_CANON.porId; if (t === 'categorias_manejo' && r.id && P[r.id]) r.id = P[r.id];
+      for (const k of ['categoria_id','categoria_destino_id','categoria_origem_id','proxima_categoria_id']) if (r[k] && P[r[k]]) r[k] = P[r[k]]; } };
   let pT = fb; while (pT && !Object.prototype.hasOwnProperty.call(pT, 'then')) pT = Object.getPrototypeOf(pT);
   if (pT) { const th0 = pT.then; pT.then = function(ok, er){ const t = tab(this);
-    return th0.call(this, r => { try { if (E.todas && r && r.data) (Array.isArray(r.data) ? r.data : [r.data]).forEach(x => marca(x, t)); } catch(e) {} return ok ? ok(r) : r; }, er); }; }
+    return th0.call(this, r => { try { if (E.todas && r && r.data) { (Array.isArray(r.data) ? r.data : [r.data]).forEach(x => marca(x, t));
+      if (CAT_CANON && t === 'categorias_manejo' && Array.isArray(r.data)) { const vis = new Set(); r.data = r.data.filter(x => !x.id || (vis.has(x.id) ? false : vis.add(x.id))); } } } catch(e) {} return ok ? ok(r) : r; }, er); }; }
 })();
 try { const v = JSON.parse(sessionStorage.getItem('fjk_volta') || 'null'); if (v) { sessionStorage.removeItem('fjk_volta'); E.tela = v.tela || 'inicio'; E.grupo = v.grupo || null; } } catch(e) {}
 const $ = s => document.querySelector(s);
@@ -632,7 +645,8 @@ function render(){
   { const antes = !!E.todas, gs = E.fazendas.find(f => f.sede_financeiro);
     E.todas = ehGestao() && GRUPOS_G[E.grupo]?.todas ? todasCfg() : null;
     if (gs && ehGestao()) E.fazenda = E.todas ? {...gs, nome:'Todas as fazendas'} : gs;
-    if (antes !== !!E.todas) cacheBase = null; }
+    if (antes !== !!E.todas) { cacheBase = null; PREF_t = 0; PIND = {}; } }
+  if (E.todas && (!CAT_CANON || CAT_CANON.k !== E.todas.todos.join())) { carregarCanon().then(() => { cacheBase = null; PREF_t = 0; render(); }); return; }
   if (ehGestao() && !E.todas && (SO_FAZENDA.includes(E.tela) || /^hist_/.test(E.tela) || (/^g_/.test(E.tela) && !GRUPOS_G[E.tela.slice(2)]))) { E.tela = 'inicio'; E.grupo = null; }
   $('#app').innerHTML = cabecalho() + '<main id="corpo"></main>';
   FILA.marca();
@@ -2587,6 +2601,12 @@ async function telaMapa(){
   // área efetiva de cada módulo (soma das áreas) – lotação do lote é sempre pelo módulo inteiro
   E.haMod = {}; E.haModTot = {}; (areas||[]).forEach(x => { const mn = modDe[x.id]; if (mn) { E.haMod[mn] = (E.haMod[mn] || 0) + (Number(x.hectares) || 0) * (Number(x.area_efetiva_pct ?? 100) || 100) / 100; E.haModTot[mn] = (E.haModTot[mn] || 0) + (Number(x.hectares) || 0); } });
   const totCab = lotes.reduce((s,l) => s + l.quantidade, 0);
+  const fzMapa = E.todas ? [...new Set((areas||[]).filter(a => Array.isArray(a.geometria) && a.geometria.length > 2).map(a => a.fazenda_id))].sort((x, y) => fzCurto(x).localeCompare(fzCurto(y), 'pt')) : [];
+  if (fzMapa.length > 1) { const bar = document.createElement('div'); bar.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px';
+    const bt = (id, t) => `<button type="button" data-mf="${id}" style="flex:1 1 0;min-width:70px;border:1.5px solid #2e6b34;border-radius:9px;background:#fff;color:#2e5b31;padding:6px 8px;font:inherit;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap">${esc(t)}</button>`;
+    bar.innerHTML = bt('', 'Todas') + fzMapa.map(id => bt(id, fzCurto(id))).join(''); $('#mapa').before(bar);
+    bar.querySelectorAll('[data-mf]').forEach(b => b.onclick = () => { bar.querySelectorAll('[data-mf]').forEach(x => { const on = x === b; x.style.background = on ? '#2e7d32' : '#fff'; x.style.color = on ? '#fff' : '#2e5b31'; });
+      const ps = Object.values(camadas).filter(c => !b.dataset.mf || c.a.fazenda_id === b.dataset.mf).map(c => c.p); if (ps.length) mapa.fitBounds(L.featureGroup(ps).getBounds(), {padding:[10,10]}); }); }
   const mapa = L.map('mapa', {zoomControl:true});
   // quadro do mapa do tamanho da tela (filtros em cima, sem precisar rolar a página)
   { const el = $('#mapa'); const ajusta = () => { if (!document.body.contains(el)) { window.removeEventListener('resize', ajusta); return; }
@@ -2706,6 +2726,11 @@ const ordemOps = (a, b) => { const r = x => (/^Ajuste/.test(x) ? 1 : 0); const n
 const ORD_LANC = ['Movimentação','Mudança de categoria','Nascimento','Morte','Pesagem'];
 const ordemLanc = (a, b) => { const i = x => { const k = ORD_LANC.indexOf(x); return k < 0 ? 99 : k; }; return i(a) - i(b) || ordemOps(a, b); };
 // peso de referência da categoria: usado só quando o lote/animal não tem peso registrado (cálculo de lotação)
+// trocas de categoria dos animais (para o peso projetado): busca em blocos de 200, 6 de cada vez
+async function evCatDe(ids, evCat){ const blocos = []; for (let i = 0; i < ids.length; i += 200) blocos.push(ids.slice(i, i + 200));
+  let k = 0; const um = async () => { while (k < blocos.length) { const b = blocos[k++]; const {data:ev} = await sb.from('eventos_animal').select('animal_id,data,categoria_id').in('animal_id', b).not('categoria_id','is',null);
+    (ev || []).forEach(e => (evCat[e.animal_id] = evCat[e.animal_id] || []).push(e)); } };
+  await Promise.all(Array.from({length:Math.min(6, blocos.length)}, um)); }
 let PREF = {}, PREF_t = 0;
 async function carregarPesoRef(){ if (Date.now() - PREF_t < 300000) return; const {data} = await sb.from('categorias_manejo').select('id,peso_referencia');
   PREF = Object.fromEntries((data || []).filter(c => Number(c.peso_referencia) > 0).map(c => [c.id, Number(c.peso_referencia)])); PREF_t = Date.now(); }
@@ -2969,8 +2994,7 @@ async function brincosDoLote(a, ls, idx, atualizar){
     todos.forEach(x => { if (x.categoria_id && !cats.some(c => c.id === x.categoria_id)) { cats.push({id:x.categoria_id, nome:B.catPor[x.categoria_id] || 'Categoria'});
       g('b_cat').insertAdjacentHTML('beforeend', `<option value="${x.categoria_id}">${esc(B.catPor[x.categoria_id] || 'Categoria')}</option>`); } }); [...marc].forEach(id => { if (!todos.some(x => x.id === id)) marc.delete(id); });
     const ids = todos.filter(x => x.data_peso).map(x => x.id), evCat = {};
-    for (let i = 0; i < ids.length; i += 200) { const {data:ev} = await sb.from('eventos_animal').select('animal_id,data,categoria_id').in('animal_id', ids.slice(i, i+200)).not('categoria_id','is',null);
-      (ev||[]).forEach(e => (evCat[e.animal_id] = evCat[e.animal_id] || []).push(e)); }
+    await evCatDe(ids, evCat);
     todos.forEach(x => x.proj = pesoProjetado(x, evCat[x.id], B.gmdPor));
     const rs = [...new Set(todos.map(x => x.raca).filter(Boolean))].sort();
     g('b_raca').innerHTML = '<option value="">Todas</option>' + rs.map(r => `<option>${esc(r)}</option>`).join(''); g('b_raca')._mc?.opcoes(rs);
@@ -4243,8 +4267,7 @@ async function telaAnimais(){
     let data = [];
     try { data = await todas(() => mk()); } catch (error) { $('#tb').innerHTML = `<tr><td colspan="15" class="vazio">${esc(error.message)}</td></tr>`; return; }
     const ids = data.filter(a => a.ativo && a.data_peso).map(a => a.id), evCat = {};
-    for (let i = 0; i < ids.length; i += 200) { const {data:ev} = await sb.from('eventos_animal').select('animal_id,data,categoria_id').in('animal_id', ids.slice(i, i+200)).not('categoria_id','is',null);
-      (ev||[]).forEach(e => (evCat[e.animal_id] = evCat[e.animal_id] || []).push(e)); }
+    await evCatDe(ids, evCat);
     data.forEach(a => a.proj = a.ativo ? pesoProjetado(a, evCat[a.id], B.gmdPor) : null);
     { const v = FS('#a_lote', 'Lote', 'lotes'); if (v.length) data = data.filter(a => v.includes(lotePor[a.area_id + '|' + a.categoria_id] || '__sem__')); }
     { const j0 = nb('#a_jmin'), j1 = nb('#a_jmax'); if (j0 != null || j1 != null) data = data.filter(a => a.proj != null && (j0 == null || a.proj >= j0) && (j1 == null || a.proj <= j1)); }
@@ -8229,7 +8252,7 @@ async function telaGMD(){
   // projetado de cada animal (para o filtro de peso projetado)
   const evCat = {}; let projOk = false;
   const calcProj = async () => { if (projOk) return; projOk = true; const ids = anisL.filter(a => a.data_peso).map(a => a.id);
-    for (let i = 0; i < ids.length; i += 200) { const {data:ev} = await sb.from('eventos_animal').select('animal_id,data,categoria_id').in('animal_id', ids.slice(i, i+200)).not('categoria_id','is',null); (ev||[]).forEach(e => (evCat[e.animal_id] = evCat[e.animal_id] || []).push(e)); }
+    await evCatDe(ids, evCat);
     anisL.forEach(a => a.proj = pesoProjetado(a, evCat[a.id], B.gmdPor)); };
   const setOps = (id, rot, l) => { const sel = $(id); if (!sel) return; sel.innerHTML = `<option value="">${rot}</option>` + l.map(o => `<option value="${esc(o.v)}">${esc(o.t)}</option>`).join(''); sel._mc?.opcoes(l); };
   const ordena = l => l.sort((a, b) => String(a.t).localeCompare(String(b.t), 'pt'));
