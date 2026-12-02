@@ -1,7 +1,7 @@
 // FJK Sistema – funciona sem internet
 // - o próprio app (página, ícones, bibliotecas) fica guardado no aparelho
 // - toda consulta de dados (GET no banco) guarda a última resposta; sem sinal, usa a guardada
-const VERSAO_SW = 'fjk-sw-2';
+const VERSAO_SW = 'fjk-sw-3'; // v3: a página fica guardada numa cópia só (antes cada conferência de versão guardava uma cópia nova)
 const DADOS = 'fjk-sw-1-dados'; // cache dos dados do banco: mantido entre versões
 const APP = ['./', './index.html', './manifest.json', './fjk-192.png', './fjk-512.png', './apple-touch-icon.png',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css', 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
@@ -15,15 +15,15 @@ self.addEventListener('activate', e => {
 });
 
 // rede primeiro; se falhar (sem sinal), devolve a última cópia guardada
-async function redePrimeiro(req, cacheNome, tempo){
+async function redePrimeiro(req, cacheNome, tempo, chave){
   const cache = await caches.open(cacheNome);
   try {
     const ctl = new AbortController(), t = tempo ? setTimeout(() => ctl.abort(), tempo) : null;
     const r = await fetch(req, {signal:ctl.signal}); if (t) clearTimeout(t);
-    if (r && r.ok) cache.put(req, r.clone()).catch(() => {});
+    if (r && r.ok) cache.put(chave || req, r.clone()).catch(() => {});
     return r;
   } catch(err) {
-    const c = await cache.match(req, {ignoreVary:true, ignoreSearch:false});
+    const c = await cache.match(chave || req, {ignoreVary:true, ignoreSearch:false});
     if (c) return c;
     throw err;
   }
@@ -42,7 +42,7 @@ self.addEventListener('fetch', e => {
   if (req.mode === 'navigate' || (u.origin === location.origin && /\/(index\.html)?$/.test(u.pathname))) {
     // pede sempre a versão mais nova da página (sem cópia velha do navegador), para o app já abrir atualizado e não precisar recarregar depois
     const nova = new Request(req.url, {cache:'no-cache', credentials:'same-origin'});
-    e.respondWith(redePrimeiro(nova, VERSAO_SW + '-app', 6000).catch(() => caches.match('./index.html', {ignoreSearch:true})));
+    e.respondWith(redePrimeiro(nova, VERSAO_SW + '-app', 6000, new URL('./index.html', location.href).href).catch(() => caches.match('./index.html', {ignoreSearch:true})));
     return;
   }
   // arquivos do próprio app
