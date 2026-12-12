@@ -9999,7 +9999,7 @@ async function telaContasFin(tipo){
       ${sel('fcc','Centro de custo', FIN.centros.map(rotCC))}
       ${sel('fgr','Plano de contas – grupo', grupos)}
       ${sel('fpl','Plano de contas', FIN.planos.filter(p => p.natureza === (rec ? 'Receita' : 'Despesa')).map(p => p.codigo + ' - ' + p.nome))}
-      <div style="display:flex;gap:6px;min-width:0"><input id="fvmin" inputmode="decimal" placeholder="Valor parcela de" style="flex:1 1 0;min-width:0"><input id="fvmax" inputmode="decimal" placeholder="até" style="flex:1 1 0;min-width:0"></div>
+      <div style="display:flex;gap:6px;min-width:0;grid-column:span 2"><input id="fvmin" inputmode="decimal" placeholder="Valor parcela de" style="flex:1 1 0;min-width:0"><input id="fvmax" inputmode="decimal" placeholder="até" style="flex:1 1 0;min-width:0"></div>
       <input id="fbus" placeholder="Pesquisar observação, plano..." style="grid-column:1/-1"></div></details>
     <div class="grade" id="tots" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr));margin-bottom:10px"></div>
     <div class="tabela"><table><thead><tr><th><input type="checkbox" id="ckall" style="width:auto"></th><th>Vencimento</th><th>${rec?'Cliente':'Fornecedor'}</th><th>Nº documento</th><th>Parcela</th><th>Plano de contas</th><th>Centro de custo</th><th class="num">Valor parcela</th><th>${rec?'Recebimento':'Pagamento'}</th><th class="num">Valor ${rec?'recebido':'pago'}</th><th>Conta</th><th>Situação</th><th></th></tr></thead><tbody id="tb"></tbody></table></div>
