@@ -113,7 +113,7 @@ async function grava(e: any, xml: string, schema: string, nsu: string) {
     const ch = tag(xml, "chNFe"); if (!ch) return 0;
     const sit = tag(xml, "cSitNFe"); const { data: ja } = await adm.from("notas_fiscais").select("id").eq("fazenda_id", fz).eq("chave", ch).maybeSingle(); if (ja) return 0;
     await adm.from("notas_fiscais").insert({ fazenda_id: fz, chave: ch, numero: ch.slice(25, 34).replace(/^0+/, ""), serie: ch.slice(22, 25).replace(/^0+/, "") || "0", data_emissao: tag(xml, "dhEmi") || null,
-      emitente_nome: tag(xml, "xNome"), emitente_doc: tag(xml, "CNPJ") || tag(xml, "CPF"), emitente_uf: null, destinatario_nome: e.nome, destinatario_doc: e.cpf_cnpj, valor_total: Number(tag(xml, "vNF")) || 0,
+      emitente_nome: tag(xml, "xNome"), emitente_doc: tag(xml, "CNPJ") || tag(xml, "CPF"), emitente_uf: null, destinatario_nome: e.nome, destinatario_doc: so(e.cpf_cnpj), valor_total: Number(tag(xml, "vNF")) || 0,
       situacao_sefaz: sit === "3" ? "Cancelada" : sit === "2" ? "Denegada" : "Autorizada", manifestacao: "Sem manifestação", status: sit === "3" ? "Cancelada" : sit === "2" ? "Denegada" : "Nova", completa: false,
       dados: { origem: "sefaz", nsu, schema } });
     return 1;
@@ -122,7 +122,7 @@ async function grava(e: any, xml: string, schema: string, nsu: string) {
     const inf = tag(xml, "infNFe"); const ch = (xml.match(/Id="NFe(\d{44})"/) || [])[1]; if (!ch) return 0;
     const emit = tag(inf, "emit"), dest = tag(inf, "dest"), ide = tag(inf, "ide");
     const row: any = { fazenda_id: fz, chave: ch, numero: tag(ide, "nNF"), serie: tag(ide, "serie"), data_emissao: tag(ide, "dhEmi") || tag(ide, "dEmi") || null, natureza_operacao: tag(ide, "natOp"),
-      emitente_nome: tag(emit, "xNome"), emitente_doc: tag(emit, "CNPJ") || tag(emit, "CPF"), emitente_uf: tag(tag(emit, "enderEmit"), "UF"), destinatario_nome: tag(dest, "xNome") || e.nome, destinatario_doc: e.cpf_cnpj,
+      emitente_nome: tag(emit, "xNome"), emitente_doc: tag(emit, "CNPJ") || tag(emit, "CPF"), emitente_uf: tag(tag(emit, "enderEmit"), "UF"), destinatario_nome: tag(dest, "xNome") || e.nome, destinatario_doc: so(e.cpf_cnpj),
       valor_total: Number(tag(tag(inf, "ICMSTot"), "vNF")) || 0, situacao_sefaz: "Autorizada", completa: true, xml };
     const { data: ja } = await adm.from("notas_fiscais").select("id,completa").eq("fazenda_id", fz).eq("chave", ch).maybeSingle();
     if (ja) { if (!ja.completa) await adm.from("notas_fiscais").update(row).eq("id", ja.id); return 0; }
@@ -147,19 +147,19 @@ async function capturaEmissor(e: any, forcar = false) {
   const { data: d0 } = await adm.from("nfe_dist").select("*").eq("emissor_id", e.id).maybeSingle();
   const D = d0 || { emissor_id: e.id, ult_nsu: "000000000000000" };
   if (!forcar && d0?.proxima && new Date(d0.proxima) > new Date()) return { emissor: e.nome, pulou: "aguardando o intervalo da SEFAZ", proxima: d0.proxima };
-  const C = await certDo(e.id); let novas = 0, voltas = 0, ult = D.ult_nsu || "000000000000000", st = "", mot = "", max = D.max_nsu || "", espera = 60;
+  const C = await certDo(e.id); let novas = 0, voltas = 0; const tipos: Record<string, number> = {}; let ult = D.ult_nsu || "000000000000000", st = "", mot = "", max = D.max_nsu || "", espera = 60;
   try {
     while (voltas++ < 20) {
       const R = await consulta(e, C, `<distNSU><ultNSU>${ult}</ultNSU></distNSU>`); st = R.cStat; mot = R.motivo;
-      if (R.cStat === "138") { for (const x of R.docs) novas += await grava(e, x.xml, x.schema, x.nsu); ult = R.ult || ult; max = R.max || max; if (!R.max || ult >= R.max) break; continue; }
+      if (R.cStat === "138") { for (const x of R.docs) { const k = x.schema.split("_")[0]; tipos[k] = (tipos[k] || 0) + 1; novas += await grava(e, x.xml, x.schema, x.nsu); } ult = R.ult || ult; max = R.max || max; if (!R.max || ult >= R.max) break; continue; }
       if (R.cStat === "137") { ult = R.ult || ult; max = R.max || max; break; }
       espera = 61; break; // 656 consumo indevido ou outro: espera 1 h
     }
     // ciência da operação automática nas notas só com resumo
-    let cienc = 0; if (e.ciencia_auto) { const { data: ps } = await adm.from("notas_fiscais").select("id,chave").eq("fazenda_id", e.fazenda_id).eq("destinatario_doc", e.cpf_cnpj).eq("manifestacao", "Sem manifestação").eq("completa", false).neq("status", "Cancelada").limit(20);
+    let cienc = 0; if (e.ciencia_auto) { const { data: ps } = await adm.from("notas_fiscais").select("id,chave").eq("fazenda_id", e.fazenda_id).in("destinatario_doc", [so(e.cpf_cnpj), e.cpf_cnpj]).eq("manifestacao", "Sem manifestação").eq("completa", false).neq("status", "Cancelada").limit(20);
       for (const p of ps || []) { const r = await ciencia(p.chave, so(e.cpf_cnpj), C); if (r.ok) { cienc++; await adm.from("notas_fiscais").update({ manifestacao: "Ciência", manifestacao_data: new Date().toISOString() }).eq("id", p.id); } } }
     await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + espera * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_status: `${st} ${mot}`.trim(), ultimo_erro: null, notas_novas: novas });
-    return { emissor: e.nome, cStat: st, motivo: mot, novas, ciencia: cienc, ult, max };
+    return { emissor: e.nome, cStat: st, motivo: mot, novas, ciencia: cienc, ult, max, lidos: tipos };
   } catch (err) {
     await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + 61 * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_erro: String((err as Error).message || err).slice(0, 500) });
     return { emissor: e.nome, erro: String((err as Error).message || err) };
@@ -167,7 +167,7 @@ async function capturaEmissor(e: any, forcar = false) {
 }
 // notas com ciência há mais de 1 h e ainda sem XML: pede pela chave
 async function completa(e: any) {
-  const { data: ps } = await adm.from("notas_fiscais").select("id,chave,manifestacao_data").eq("fazenda_id", e.fazenda_id).eq("destinatario_doc", e.cpf_cnpj).eq("completa", false).eq("manifestacao", "Ciência").lt("manifestacao_data", new Date(Date.now() - 3600e3).toISOString()).limit(10);
+  const { data: ps } = await adm.from("notas_fiscais").select("id,chave,manifestacao_data").eq("fazenda_id", e.fazenda_id).in("destinatario_doc", [so(e.cpf_cnpj), e.cpf_cnpj]).eq("completa", false).eq("manifestacao", "Ciência").lt("manifestacao_data", new Date(Date.now() - 3600e3).toISOString()).limit(10);
   if (!ps?.length) return 0; const C = await certDo(e.id); let n = 0;
   for (const p of ps) { const R = await consulta(e, C, `<consChNFe><chNFe>${p.chave}</chNFe></consChNFe>`); for (const x of R.docs) if (/^procNFe/.test(x.schema)) { await grava(e, x.xml, x.schema, x.nsu); n++; } }
   return n;
