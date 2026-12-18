@@ -18,23 +18,60 @@ async function chave() { return crypto.subtle.importKey("raw", ub64(Deno.env.get
 async function cifra(txt: string) { const iv = crypto.getRandomValues(new Uint8Array(12)); const c = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await chave(), new TextEncoder().encode(txt))); return { enc: b64(c), iv: b64(iv) }; }
 async function decifra(enc: string, iv: string) { return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: ub64(iv) }, await chave(), ub64(enc))); }
 
-function abrePfx(pfxB64: string, senha: string) {
-  const der = forge.util.decode64(pfxB64); const p12 = forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(der), false, senha);
+// leitor de PKCS#12 próprio: aceita os certificados novos (PBES2 / AES-256 / PBKDF2-SHA256) e os antigos (3DES / RC2)
+const A = forge.asn1, OID = (n: any) => A.derToOid(n.value);
+const bytesU8 = (b: string) => Uint8Array.from(b, (c) => c.charCodeAt(0));
+const u8Bytes = (u: Uint8Array) => { let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return s; };
+async function decifraAlg(alg: any, dados: string, senha: string): Promise<string> {
+  const oid = OID(alg.value[0]);
+  if (oid === "1.2.840.113549.1.5.13") { // PBES2
+    const kdf = alg.value[1].value[0], enc = alg.value[1].value[1], kp = kdf.value[1].value;
+    const salt = bytesU8(kp[0].value), iter = parseInt(forge.util.bytesToHex(kp[1].value), 16);
+    let prf = "SHA-1"; for (const x of kp.slice(2)) if (x.type === A.Type.SEQUENCE) { const po = OID(x.value[0]); prf = po === "1.2.840.113549.2.9" ? "SHA-256" : po === "1.2.840.113549.2.10" ? "SHA-384" : po === "1.2.840.113549.2.11" ? "SHA-512" : "SHA-1"; }
+    const eo = OID(enc.value[0]), iv = bytesU8(enc.value[1].value);
+    const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(senha), "PBKDF2", false, ["deriveBits"]);
+    if (eo === "1.2.840.113549.3.7") { const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: iter, hash: prf }, base, 192));
+      const d = forge.cipher.createDecipher("3DES-CBC", u8Bytes(bits)); d.start({ iv: u8Bytes(iv) }); d.update(forge.util.createBuffer(dados)); if (!d.finish()) throw new Error("senha"); return d.output.getBytes(); }
+    const len = eo.endsWith(".42") ? 256 : eo.endsWith(".22") ? 192 : 128;
+    const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: iter, hash: prf }, base, len);
+    const k = await crypto.subtle.importKey("raw", bits, "AES-CBC", false, ["decrypt"]);
+    try { return u8Bytes(new Uint8Array(await crypto.subtle.decrypt({ name: "AES-CBC", iv }, k, bytesU8(dados)))); } catch (_) { throw new Error("senha"); }
+  }
+  const c = (forge as any).pbe.getCipher(oid, alg.value[1], senha); c.update(forge.util.createBuffer(dados)); if (!c.finish()) throw new Error("senha"); return c.output.getBytes();
+}
+async function abrePfx(pfxB64: string, senha: string) { try { return abrePfxForge(pfxB64, senha); } catch (_) { return await abrePfxProprio(pfxB64, senha); } }
+function abrePfxForge(pfxB64: string, senha: string) {
+  const p12 = forge.pkcs12.pkcs12FromAsn1(A.fromDer(forge.util.decode64(pfxB64)), false, senha);
   const kb = [...(p12.getBags({ bagType: forge.pki.oids.pkcs8ShroudedKeyBag })[forge.pki.oids.pkcs8ShroudedKeyBag] || []), ...(p12.getBags({ bagType: forge.pki.oids.keyBag })[forge.pki.oids.keyBag] || [])];
-  const cbs = p12.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] || [];
-  const key = kb[0]?.key; if (!key) throw new Error("O arquivo não tem a chave privada");
-  // certificado do titular = o que bate com a chave
-  const mod = (key as any).n.toString(16); const cert = (cbs.find((b: any) => b.cert?.publicKey?.n?.toString(16) === mod) || cbs[0])?.cert;
-  if (!cert) throw new Error("O arquivo não tem o certificado");
+  const certs = (p12.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] || []).map((b: any) => b.cert).filter(Boolean);
+  return monta(kb[0]?.key, certs);
+}
+async function abrePfxProprio(pfxB64: string, senha: string) {
+  const pfx = A.fromDer(forge.util.decode64(pfxB64)); const authSafe = pfx.value[1];
+  let cont = authSafe.value[1].value[0]; let raw = cont.composed ? cont.value.map((x: any) => x.value).join("") : cont.value;
+  const seq = A.fromDer(raw); const keys: any[] = [], certs: any[] = [];
+  const bags = async (sc: any) => { for (const b of sc.value) { const id = OID(b.value[0]), v = b.value[1].value[0];
+    if (id === "1.2.840.113549.1.12.10.1.1") keys.push(forge.pki.privateKeyFromAsn1(v));
+    else if (id === "1.2.840.113549.1.12.10.1.2") { const der = await decifraAlg(v.value[0], v.value[1].value, senha); keys.push(forge.pki.privateKeyFromAsn1(A.fromDer(der))); }
+    else if (id === "1.2.840.113549.1.12.10.1.3") { const o = v.value[1].value[0]; const d = o.composed ? o.value.map((x: any) => x.value).join("") : o.value; try { certs.push(forge.pki.certificateFromAsn1(A.fromDer(d))); } catch (_) { /* certificado com algoritmo que o leitor não conhece: ignora */ } } } };
+  for (const ci of seq.value) { const t = OID(ci.value[0]);
+    if (t === "1.2.840.113549.1.7.1") { const o = ci.value[1].value[0]; await bags(A.fromDer(o.composed ? o.value.map((x: any) => x.value).join("") : o.value)); }
+    else if (t === "1.2.840.113549.1.7.6") { const eci = ci.value[1].value[0].value[1]; const alg = eci.value[1]; const ec = eci.value[2]; const dados = ec.composed ? ec.value.map((x: any) => x.value).join("") : ec.value;
+      await bags(A.fromDer(await decifraAlg(alg, dados, senha))); } }
+  return monta(keys[0], certs);
+}
+function monta(key: any, certs: any[]) {
+  if (!key) throw new Error("O arquivo não tem a chave privada");
+  const mod = (key as any).n.toString(16); const cert = certs.find((c: any) => c.publicKey?.n?.toString(16) === mod) || certs[0]; if (!cert) throw new Error("O arquivo não tem o certificado");
   const cn = cert.subject.getField("CN")?.value || ""; const doc = so((cn.split(":")[1] || "")) || so(cn);
-  const chain = cbs.map((b: any) => forge.pki.certificateToPem(b.cert)).join("").replace(/\r/g, "");
+  const pem = (c: any) => forge.pki.certificateToPem(c).replace(/\r/g, "");
   return { key, cert, cn, doc, validade: cert.validity.notAfter.toISOString().slice(0, 10),
-    certPem: (forge.pki.certificateToPem(cert) + chain.replace(forge.pki.certificateToPem(cert).replace(/\r/g, ""), "")).replace(/\r/g, ""),
+    certPem: pem(cert) + certs.filter((c: any) => c !== cert).map(pem).join(""),
     keyPem: forge.pki.privateKeyInfoToPem(forge.pki.wrapRsaPrivateKey(forge.pki.privateKeyToAsn1(key))).replace(/\r/g, "") };
 }
 async function certDo(emissorId: string) {
   const { data: c } = await adm.from("certificados_a1").select("*").eq("emissor_id", emissorId).maybeSingle(); if (!c) throw new Error("Certificado não enviado");
-  const g = JSON.parse(await decifra(c.enc, c.iv)); return abrePfx(g.pfx, g.senha);
+  const g = JSON.parse(await decifra(c.enc, c.iv)); return await abrePfx(g.pfx, g.senha);
 }
 
 // ---------- SOAP ----------
@@ -146,14 +183,18 @@ Deno.serve(async (req) => {
     }
     if (body.acao === "salvar") {
       const { data: e } = await adm.from("emissores_fiscais").select("*").eq("id", body.emissor_id).maybeSingle(); if (!e) return resp({ erro: "Emissor não encontrado" }, 400);
-      let C; try { C = abrePfx(body.pfx, body.senha || ""); } catch (_) { return resp({ erro: "Não foi possível abrir o certificado: confira o arquivo (.pfx ou .p12) e a senha" }, 400); }
+      let C; try { C = await abrePfx(body.pfx, body.senha || ""); } catch (x) { const m = String((x as Error).message || x); return resp({ erro: m === "senha" || /invalid|password|mac/i.test(m) ? "Senha do certificado incorreta" : m.startsWith("O arquivo") ? m : "Não foi possível abrir o certificado (" + m.slice(0, 120) + "): confira o arquivo .pfx/.p12 e a senha" }, 400); }
       const docE = so(e.cpf_cnpj); if (C.doc && docE && C.doc !== docE) return resp({ erro: `Este certificado é de ${C.cn} (documento ${C.doc}), não do emissor ${e.nome} (${e.cpf_cnpj})` }, 400);
       if (C.validade < new Date().toISOString().slice(0, 10)) return resp({ erro: `Este certificado venceu em ${C.validade.split("-").reverse().join("/")}` }, 400);
       const { enc, iv } = await cifra(JSON.stringify({ pfx: body.pfx, senha: body.senha || "" }));
-      await adm.from("certificados_a1").upsert({ emissor_id: e.id, titular: C.cn, doc: C.doc, validade: C.validade, enc, iv, atualizado_em: new Date().toISOString() });
-      await adm.from("emissores_fiscais").update({ certificado_validade: C.validade, cert_titular: C.cn, cert_enviado_em: new Date().toISOString() }).eq("id", e.id);
+      const g1 = await adm.from("certificados_a1").upsert({ emissor_id: e.id, titular: C.cn, doc: C.doc, validade: C.validade, enc, iv, atualizado_em: new Date().toISOString() }).select("emissor_id");
+      if (g1.error || !g1.data?.length) return resp({ erro: "O certificado foi lido, mas não foi possível guardar: " + (g1.error?.message || "sem permissão no servidor") }, 500);
+      const g2 = await adm.from("emissores_fiscais").update({ certificado_validade: C.validade, cert_titular: C.cn, cert_enviado_em: new Date().toISOString() }).eq("id", e.id).select("id");
+      if (g2.error || !g2.data?.length) return resp({ erro: "O certificado foi guardado, mas o cadastro do emissor não foi atualizado: " + (g2.error?.message || "sem permissão") }, 500);
       return resp({ ok: true, titular: C.cn, validade: C.validade });
     }
+    if (body.acao === "diag") { const k = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || ""; const a = await adm.from("certificados_a1").select("emissor_id", { count: "exact", head: true }); const b = await adm.from("emissores_fiscais").select("id", { count: "exact", head: true });
+      return resp({ temChave: !!k, tipo: k.startsWith("sb_secret") ? "novo" : k.startsWith("ey") ? "jwt" : "outro", certs: a.count, erroCerts: a.error?.message, emiss: b.count, erroEm: b.error?.message }); }
     if (body.acao === "remover") { await adm.from("certificados_a1").delete().eq("emissor_id", body.emissor_id); await adm.from("emissores_fiscais").update({ cert_enviado_em: null, captura_ativa: false, ciencia_auto: false }).eq("id", body.emissor_id); return resp({ ok: true }); }
     if (body.acao === "capturar") {
       let q = adm.from("emissores_fiscais").select("*").eq("ativo", true).not("cert_enviado_em", "is", null);
