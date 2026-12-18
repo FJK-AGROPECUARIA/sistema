@@ -2,6 +2,7 @@
 // ações: salvar (certificado), capturar (agendado ou manual), status
 import forge from "npm:node-forge@1.3.1";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { unzipSync } from "npm:fflate@0.8.2";
 
 const H = { "content-type": "application/json", "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron" };
 const URL_DIST = "https://www1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx";
@@ -84,6 +85,27 @@ async function soap(url: string, action: string, body: string, C: any) {
   if (data?.erro) throw new Error("SEFAZ: " + data.erro);
   const t = String(data?.body || ""); if (data?.status >= 400 && !/<soap/i.test(t)) throw new Error(`SEFAZ respondeu ${data.status}`); return t;
 }
+// Serviço de eventos (ciência): o servidor www.nfe.fazenda.gov.br usa a cadeia ICP-Brasil, que não vem nas listas comuns
+// de autoridades. A cadeia oficial é baixada do repositório da ICP-Brasil (acraiz.icpbrasil.gov.br, conexão conferida)
+// e usada para conferir o servidor da SEFAZ; nenhuma conferência de segurança é desligada.
+let ACS: string[] | null = null;
+async function acsICP() {
+  if (ACS) return ACS;
+  const r = await fetch("https://acraiz.icpbrasil.gov.br/credenciadas/CertificadosAC-ICP-Brasil/ACcompactado.zip");
+  if (!r.ok) throw new Error("não consegui baixar a cadeia ICP-Brasil (" + r.status + ")");
+  const fs = unzipSync(new Uint8Array(await r.arrayBuffer())); const out: string[] = [];
+  for (const [nome, d] of Object.entries(fs)) { if (!/\.(crt|cer|pem)$/i.test(nome)) continue; const t = new TextDecoder().decode(d);
+    if (t.includes("-----BEGIN CERTIFICATE-----")) out.push(...(t.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) || []));
+    else out.push("-----BEGIN CERTIFICATE-----\n" + (b64(d).match(/.{1,64}/g) || []).join("\n") + "\n-----END CERTIFICATE-----"); }
+  if (!out.length) throw new Error("cadeia ICP-Brasil vazia"); ACS = out; return out;
+}
+async function soapEvt(url: string, action: string, body: string, C: any) {
+  const env = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body>${body}</soap12:Body></soap12:Envelope>`;
+  // @ts-ignore Deno
+  const client = Deno.createHttpClient({ cert: C.certPem.replace(/\r/g, ""), key: C.keyPem.replace(/\r/g, ""), caCerts: await acsICP(), http2: false });
+  try { const r = await fetch(url, { method: "POST", client, headers: { "Content-Type": `application/soap+xml; charset=utf-8; action="${action}"` }, body: env } as any);
+    const t = await r.text(); if (r.status >= 400 && !/<soap/i.test(t)) throw new Error(`SEFAZ respondeu ${r.status}`); return t; } finally { client.close(); }
+}
 const tag = (x: string, t: string) => { const m = x.match(new RegExp(`<(?:\\w+:)?${t}\\b[^>]*>([\\s\\S]*?)</(?:\\w+:)?${t}>`)); return m ? m[1].trim() : ""; };
 const docTag = (doc: string) => doc.length === 14 ? `<CNPJ>${doc}</CNPJ>` : `<CPF>${doc}</CPF>`;
 async function gunzip(s: string) { const ds = new DecompressionStream("gzip"); const st = new Blob([ub64(s)]).stream().pipeThrough(ds); return await new Response(st).text(); }
@@ -102,7 +124,7 @@ async function ciencia(chave: string, doc: string, C: any) {
   const inf = `<infEvento Id="${id}"><cOrgao>91</cOrgao><tpAmb>1</tpAmb>${docTag(doc)}<chNFe>${chave}</chNFe><dhEvento>${agora}</dhEvento><tpEvento>210210</tpEvento><nSeqEvento>1</nSeqEvento><verEvento>1.00</verEvento><detEvento versao="1.00"><descEvento>Ciencia da Operacao</descEvento></detEvento></infEvento>`;
   const infC14n = inf.replace("<infEvento ", '<infEvento xmlns="http://www.portalfiscal.inf.br/nfe" ');
   const env = `<envEvento xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00"><idLote>${Date.now().toString().slice(-15)}</idLote><evento versao="1.00">${inf}${assina(infC14n, id, C)}</evento></envEvento>`;
-  const t = await soap(URL_EVT, "http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4/nfeRecepcaoEventoNF", `<nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4">${env}</nfeDadosMsg>`, C);
+  const t = await soapEvt(URL_EVT, "http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4/nfeRecepcaoEventoNF", `<nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4">${env}</nfeDadosMsg>`, C);
   const ret = tag(t, "retEvento") || t; const cs = tag(ret, "cStat"); return { ok: cs === "135" || cs === "573" || cs === "136", cStat: cs, motivo: tag(ret, "xMotivo") };
 }
 
@@ -158,10 +180,10 @@ async function capturaEmissor(e: any, forcar = false) {
       if (R.ult && R.ult > ult) ult = R.ult; if (R.max) max = R.max; espera = 61; break; // 656 consumo indevido ou outro: espera 1 h
     }
     // ciência da operação automática nas notas só com resumo
-    let cienc = 0; if (e.ciencia_auto) { const { data: ps0 } = await adm.from("notas_fiscais").select("id,chave,destinatario_doc,destinatario_nome").eq("fazenda_id", e.fazenda_id).eq("manifestacao", "Sem manifestação").eq("completa", false).neq("status", "Cancelada").order("data_emissao", { ascending: false }).limit(200); const ps = (ps0 || []).filter(p => doDele(e, p)).slice(0, 20);
-      for (const p of ps || []) { const r = await ciencia(p.chave, so(e.cpf_cnpj), C); if (r.ok) { cienc++; await adm.from("notas_fiscais").update({ manifestacao: "Ciência", manifestacao_data: new Date().toISOString() }).eq("id", p.id); } } }
-    await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + espera * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_status: `${st} ${mot}`.trim(), ultimo_erro: null, notas_novas: novas });
-    return { emissor: e.nome, cStat: st, motivo: mot, novas, ciencia: cienc, ult, max, lidos: tipos };
+    let cienc = 0, errC = ""; if (e.ciencia_auto) { const { data: ps0 } = await adm.from("notas_fiscais").select("id,chave,destinatario_doc,destinatario_nome").eq("fazenda_id", e.fazenda_id).eq("manifestacao", "Sem manifestação").eq("completa", false).neq("status", "Cancelada").order("data_emissao", { ascending: false }).limit(200); const ps = (ps0 || []).filter(p => doDele(e, p)).slice(0, 20);
+      for (const p of ps || []) { let r: any; try { r = await ciencia(p.chave, so(e.cpf_cnpj), C); } catch (x) { errC = "Ciência: " + String((x as Error).message || x).slice(0, 300); break; } if (!r.ok) errC = `Ciência: ${r.cStat} ${r.motivo}`; if (r.ok) { cienc++; await adm.from("notas_fiscais").update({ manifestacao: "Ciência", manifestacao_data: new Date().toISOString() }).eq("id", p.id); } } }
+    await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + espera * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_status: `${st} ${mot}`.trim(), ultimo_erro: errC || null, notas_novas: novas });
+    return { emissor: e.nome, cStat: st, motivo: mot, novas, ciencia: cienc, erroCiencia: errC || undefined, ult, max, lidos: tipos };
   } catch (err) {
     await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + 61 * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_erro: String((err as Error).message || err).slice(0, 500) });
     return { emissor: e.nome, erro: String((err as Error).message || err) };
