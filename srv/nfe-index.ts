@@ -143,6 +143,8 @@ async function consulta(e: any, C: any, corpo: string) {
   for (const m of r.matchAll(/<docZip NSU="(\d+)" schema="([^"]+)">([^<]+)<\/docZip>/g)) docs.push({ nsu: m[1], schema: m[2], xml: await gunzip(m[3]) });
   return { cStat: tag(r, "cStat"), motivo: tag(r, "xMotivo"), ult: tag(r, "ultNSU"), max: tag(r, "maxNSU"), docs };
 }
+// a nota é deste titular: pelo CPF/CNPJ ou, nas vindas do AgroHUB sem documento, pelo nome
+const doDele = (e: any, p: any) => p.destinatario_doc ? so(p.destinatario_doc) === so(e.cpf_cnpj) : String(p.destinatario_nome || "").trim().toUpperCase() === String(e.nome || "").trim().toUpperCase();
 async function capturaEmissor(e: any, forcar = false) {
   const { data: d0 } = await adm.from("nfe_dist").select("*").eq("emissor_id", e.id).maybeSingle();
   const D = d0 || { emissor_id: e.id, ult_nsu: "000000000000000" };
@@ -156,7 +158,7 @@ async function capturaEmissor(e: any, forcar = false) {
       if (R.ult && R.ult > ult) ult = R.ult; if (R.max) max = R.max; espera = 61; break; // 656 consumo indevido ou outro: espera 1 h
     }
     // ciência da operação automática nas notas só com resumo
-    let cienc = 0; if (e.ciencia_auto) { const { data: ps } = await adm.from("notas_fiscais").select("id,chave").eq("fazenda_id", e.fazenda_id).in("destinatario_doc", [so(e.cpf_cnpj), e.cpf_cnpj]).eq("manifestacao", "Sem manifestação").eq("completa", false).neq("status", "Cancelada").limit(20);
+    let cienc = 0; if (e.ciencia_auto) { const { data: ps0 } = await adm.from("notas_fiscais").select("id,chave,destinatario_doc,destinatario_nome").eq("fazenda_id", e.fazenda_id).eq("manifestacao", "Sem manifestação").eq("completa", false).neq("status", "Cancelada").order("data_emissao", { ascending: false }).limit(200); const ps = (ps0 || []).filter(p => doDele(e, p)).slice(0, 20);
       for (const p of ps || []) { const r = await ciencia(p.chave, so(e.cpf_cnpj), C); if (r.ok) { cienc++; await adm.from("notas_fiscais").update({ manifestacao: "Ciência", manifestacao_data: new Date().toISOString() }).eq("id", p.id); } } }
     await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + espera * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_status: `${st} ${mot}`.trim(), ultimo_erro: null, notas_novas: novas });
     return { emissor: e.nome, cStat: st, motivo: mot, novas, ciencia: cienc, ult, max, lidos: tipos };
@@ -167,8 +169,9 @@ async function capturaEmissor(e: any, forcar = false) {
 }
 // notas com ciência há mais de 1 h e ainda sem XML: pede pela chave
 async function completa(e: any) {
-  const { data: ps } = await adm.from("notas_fiscais").select("id,chave,manifestacao_data").eq("fazenda_id", e.fazenda_id).in("destinatario_doc", [so(e.cpf_cnpj), e.cpf_cnpj]).eq("completa", false).eq("manifestacao", "Ciência").or(`manifestacao_data.is.null,manifestacao_data.lt.${new Date(Date.now() - 3600e3).toISOString()}`).neq("status", "Cancelada").order("data_emissao", { ascending: false }).limit(10);
-  if (!ps?.length) return 0; const C = await certDo(e.id); let n = 0;
+  const { data: ps0 } = await adm.from("notas_fiscais").select("id,chave,manifestacao_data,destinatario_doc,destinatario_nome").eq("fazenda_id", e.fazenda_id).eq("completa", false).eq("manifestacao", "Ciência").or(`manifestacao_data.is.null,manifestacao_data.lt.${new Date(Date.now() - 3600e3).toISOString()}`).neq("status", "Cancelada").order("data_emissao", { ascending: false }).limit(200);
+  const ps = (ps0 || []).filter(p => doDele(e, p)).slice(0, 10);
+  if (!ps.length) return 0; const C = await certDo(e.id); let n = 0;
   for (const p of ps) { const R = await consulta(e, C, `<consChNFe><chNFe>${p.chave}</chNFe></consChNFe>`); for (const x of R.docs) if (/^procNFe/.test(x.schema)) { await grava(e, x.xml, x.schema, x.nsu); n++; } }
   return n;
 }
