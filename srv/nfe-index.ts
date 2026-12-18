@@ -75,11 +75,14 @@ async function certDo(emissorId: string) {
 }
 
 // ---------- SOAP ----------
+// a SEFAZ pede o certificado no meio da conexão (renegociação TLS), o que o servidor de funções não faz;
+// por isso a chamada sai do banco (libcurl/OpenSSL), pela função nfe_soap, só acessível ao servidor
 async function soap(url: string, action: string, body: string, C: any) {
-  const client = (Deno as any).createHttpClient({ cert: C.certPem, key: C.keyPem, http2: false });
   const env = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body>${body}</soap12:Body></soap12:Envelope>`;
-  try { const r = await fetch(url, { method: "POST", body: env, headers: { "Content-Type": `application/soap+xml; charset=utf-8; action="${action}"` }, client } as any); const t = await r.text(); if (!r.ok && !/<soap/i.test(t)) throw new Error(`SEFAZ respondeu ${r.status}`); return t; }
-  finally { try { client.close(); } catch (_) { /* */ } }
+  const { data, error } = await adm.rpc("nfe_soap", { p_url: url, p_action: action, p_body: env, p_cert: C.certPem, p_key: C.keyPem });
+  if (error) throw new Error("falha ao chamar a SEFAZ: " + error.message);
+  if (data?.erro) throw new Error("SEFAZ: " + data.erro);
+  const t = String(data?.body || ""); if (data?.status >= 400 && !/<soap/i.test(t)) throw new Error(`SEFAZ respondeu ${data.status}`); return t;
 }
 const tag = (x: string, t: string) => { const m = x.match(new RegExp(`<(?:\\w+:)?${t}\\b[^>]*>([\\s\\S]*?)</(?:\\w+:)?${t}>`)); return m ? m[1].trim() : ""; };
 const docTag = (doc: string) => doc.length === 14 ? `<CNPJ>${doc}</CNPJ>` : `<CPF>${doc}</CPF>`;
