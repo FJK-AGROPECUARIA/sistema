@@ -6,7 +6,7 @@ import { unzipSync } from "npm:fflate@0.8.2";
 
 const H = { "content-type": "application/json", "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron" };
 const URL_DIST = "https://www1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx";
-const URL_EVT = "https://www.nfe.fazenda.gov.br/NFeRecepcaoEvento4/NFeRecepcaoEvento4.asmx";
+const URL_EVT = "https://www1.nfe.fazenda.gov.br/NFeRecepcaoEvento4/NFeRecepcaoEvento4.asmx";
 const UF_AUTOR = "15"; // Pará
 const adm = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
 const resp = (o: unknown, st = 200) => new Response(JSON.stringify(o), { status: st, headers: H });
@@ -124,7 +124,7 @@ async function ciencia(chave: string, doc: string, C: any) {
   const inf = `<infEvento Id="${id}"><cOrgao>91</cOrgao><tpAmb>1</tpAmb>${docTag(doc)}<chNFe>${chave}</chNFe><dhEvento>${agora}</dhEvento><tpEvento>210210</tpEvento><nSeqEvento>1</nSeqEvento><verEvento>1.00</verEvento><detEvento versao="1.00"><descEvento>Ciencia da Operacao</descEvento></detEvento></infEvento>`;
   const infC14n = inf.replace("<infEvento ", '<infEvento xmlns="http://www.portalfiscal.inf.br/nfe" ');
   const env = `<envEvento xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00"><idLote>${Date.now().toString().slice(-15)}</idLote><evento versao="1.00">${inf}${assina(infC14n, id, C)}</evento></envEvento>`;
-  const t = await soapEvt(URL_EVT, "http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4/nfeRecepcaoEventoNF", `<nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4">${env}</nfeDadosMsg>`, C);
+  const t = await soap(URL_EVT, "http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4/nfeRecepcaoEventoNF", `<nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4">${env}</nfeDadosMsg>`, C);
   const ret = tag(t, "retEvento") || t; const cs = tag(ret, "cStat"); return { ok: cs === "135" || cs === "573" || cs === "136", cStat: cs, motivo: tag(ret, "xMotivo") };
 }
 
@@ -167,10 +167,18 @@ async function consulta(e: any, C: any, corpo: string) {
 }
 // a nota é deste titular: pelo CPF/CNPJ ou, nas vindas do AgroHUB sem documento, pelo nome
 const doDele = (e: any, p: any) => p.destinatario_doc ? so(p.destinatario_doc) === so(e.cpf_cnpj) : String(p.destinatario_nome || "").trim().toUpperCase() === String(e.nome || "").trim().toUpperCase();
+// ciência da operação automática nas notas só com resumo (não usa a cota da distribuição, roda mesmo na espera de 1 h)
+async function cienciaEmissor(e: any, C: any) {
+      let cienc = 0, errC = ""; if (e.ciencia_auto) { const { data: ps0 } = await adm.from("notas_fiscais").select("id,chave,destinatario_doc,destinatario_nome").eq("fazenda_id", e.fazenda_id).eq("manifestacao", "Sem manifestação").eq("completa", false).neq("status", "Cancelada").order("data_emissao", { ascending: false }).limit(200); const ps = (ps0 || []).filter(p => doDele(e, p)).slice(0, 20);
+      for (const p of ps || []) { let r: any; try { r = await ciencia(p.chave, so(e.cpf_cnpj), C); } catch (x) { errC = "Ciência: " + String((x as Error).message || x).slice(0, 300); break; } if (!r.ok) errC = `Ciência: ${r.cStat} ${r.motivo}`; if (r.ok) { cienc++; await adm.from("notas_fiscais").update({ manifestacao: "Ciência", manifestacao_data: new Date().toISOString() }).eq("id", p.id); } } }
+  return { cienc, errC };
+}
 async function capturaEmissor(e: any, forcar = false) {
   const { data: d0 } = await adm.from("nfe_dist").select("*").eq("emissor_id", e.id).maybeSingle();
   const D = d0 || { emissor_id: e.id, ult_nsu: "000000000000000" };
-  if (!forcar && d0?.proxima && new Date(d0.proxima) > new Date()) return { emissor: e.nome, pulou: "aguardando o intervalo da SEFAZ", proxima: d0.proxima };
+  if (!forcar && d0?.proxima && new Date(d0.proxima) > new Date()) { let ci: any = { cienc: 0, errC: "" }; try { ci = await cienciaEmissor(e, await certDo(e.id)); } catch (x) { ci.errC = String((x as Error).message || x); }
+    if (ci.errC || ci.cienc) await adm.from("nfe_dist").update({ ultimo_erro: ci.errC || null }).eq("emissor_id", e.id);
+    return { emissor: e.nome, pulou: "aguardando o intervalo da SEFAZ", proxima: d0.proxima, ciencia: ci.cienc, erroCiencia: ci.errC || undefined }; }
   const C = await certDo(e.id); let novas = 0, voltas = 0; const tipos: Record<string, number> = {}; let ult = D.ult_nsu || "000000000000000", st = "", mot = "", max = D.max_nsu || "", espera = 60;
   try {
     while (voltas++ < 20) {
@@ -179,9 +187,7 @@ async function capturaEmissor(e: any, forcar = false) {
       if (R.cStat === "137") { ult = R.ult || ult; max = R.max || max; break; }
       if (R.ult && R.ult > ult) ult = R.ult; if (R.max) max = R.max; espera = 61; break; // 656 consumo indevido ou outro: espera 1 h
     }
-    // ciência da operação automática nas notas só com resumo
-    let cienc = 0, errC = ""; if (e.ciencia_auto) { const { data: ps0 } = await adm.from("notas_fiscais").select("id,chave,destinatario_doc,destinatario_nome").eq("fazenda_id", e.fazenda_id).eq("manifestacao", "Sem manifestação").eq("completa", false).neq("status", "Cancelada").order("data_emissao", { ascending: false }).limit(200); const ps = (ps0 || []).filter(p => doDele(e, p)).slice(0, 20);
-      for (const p of ps || []) { let r: any; try { r = await ciencia(p.chave, so(e.cpf_cnpj), C); } catch (x) { errC = "Ciência: " + String((x as Error).message || x).slice(0, 300); break; } if (!r.ok) errC = `Ciência: ${r.cStat} ${r.motivo}`; if (r.ok) { cienc++; await adm.from("notas_fiscais").update({ manifestacao: "Ciência", manifestacao_data: new Date().toISOString() }).eq("id", p.id); } } }
+    const { cienc, errC } = await cienciaEmissor(e, C);
     await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + espera * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_status: `${st} ${mot}`.trim(), ultimo_erro: errC || null, notas_novas: novas });
     return { emissor: e.nome, cStat: st, motivo: mot, novas, ciencia: cienc, erroCiencia: errC || undefined, ult, max, lidos: tipos };
   } catch (err) {
