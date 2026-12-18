@@ -1,0 +1,167 @@
+// Notas fiscais pela SEFAZ (Distribuição DF-e) com o certificado A1 de cada emissor.
+// ações: salvar (certificado), capturar (agendado ou manual), status
+import forge from "npm:node-forge@1.3.1";
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const H = { "content-type": "application/json", "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron" };
+const URL_DIST = "https://www1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx";
+const URL_EVT = "https://www.nfe.fazenda.gov.br/NFeRecepcaoEvento4/NFeRecepcaoEvento4.asmx";
+const UF_AUTOR = "15"; // Pará
+const adm = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
+const resp = (o: unknown, st = 200) => new Response(JSON.stringify(o), { status: st, headers: H });
+const so = (s: string) => String(s || "").replace(/\D/g, "");
+const b64 = (u: Uint8Array) => { let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
+const ub64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
+// ---------- guarda do certificado (AES-GCM com a chave secreta do servidor) ----------
+async function chave() { return crypto.subtle.importKey("raw", ub64(Deno.env.get("NFE_CERT_KEY")!), "AES-GCM", false, ["encrypt", "decrypt"]); }
+async function cifra(txt: string) { const iv = crypto.getRandomValues(new Uint8Array(12)); const c = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await chave(), new TextEncoder().encode(txt))); return { enc: b64(c), iv: b64(iv) }; }
+async function decifra(enc: string, iv: string) { return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: ub64(iv) }, await chave(), ub64(enc))); }
+
+function abrePfx(pfxB64: string, senha: string) {
+  const der = forge.util.decode64(pfxB64); const p12 = forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(der), false, senha);
+  const kb = [...(p12.getBags({ bagType: forge.pki.oids.pkcs8ShroudedKeyBag })[forge.pki.oids.pkcs8ShroudedKeyBag] || []), ...(p12.getBags({ bagType: forge.pki.oids.keyBag })[forge.pki.oids.keyBag] || [])];
+  const cbs = p12.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] || [];
+  const key = kb[0]?.key; if (!key) throw new Error("O arquivo não tem a chave privada");
+  // certificado do titular = o que bate com a chave
+  const mod = (key as any).n.toString(16); const cert = (cbs.find((b: any) => b.cert?.publicKey?.n?.toString(16) === mod) || cbs[0])?.cert;
+  if (!cert) throw new Error("O arquivo não tem o certificado");
+  const cn = cert.subject.getField("CN")?.value || ""; const doc = so((cn.split(":")[1] || "")) || so(cn);
+  const chain = cbs.map((b: any) => forge.pki.certificateToPem(b.cert)).join("").replace(/\r/g, "");
+  return { key, cert, cn, doc, validade: cert.validity.notAfter.toISOString().slice(0, 10),
+    certPem: (forge.pki.certificateToPem(cert) + chain.replace(forge.pki.certificateToPem(cert).replace(/\r/g, ""), "")).replace(/\r/g, ""),
+    keyPem: forge.pki.privateKeyInfoToPem(forge.pki.wrapRsaPrivateKey(forge.pki.privateKeyToAsn1(key))).replace(/\r/g, "") };
+}
+async function certDo(emissorId: string) {
+  const { data: c } = await adm.from("certificados_a1").select("*").eq("emissor_id", emissorId).maybeSingle(); if (!c) throw new Error("Certificado não enviado");
+  const g = JSON.parse(await decifra(c.enc, c.iv)); return abrePfx(g.pfx, g.senha);
+}
+
+// ---------- SOAP ----------
+async function soap(url: string, action: string, body: string, C: any) {
+  const client = (Deno as any).createHttpClient({ cert: C.certPem, key: C.keyPem, http2: false });
+  const env = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body>${body}</soap12:Body></soap12:Envelope>`;
+  try { const r = await fetch(url, { method: "POST", body: env, headers: { "Content-Type": `application/soap+xml; charset=utf-8; action="${action}"` }, client } as any); const t = await r.text(); if (!r.ok && !/<soap/i.test(t)) throw new Error(`SEFAZ respondeu ${r.status}`); return t; }
+  finally { try { client.close(); } catch (_) { /* */ } }
+}
+const tag = (x: string, t: string) => { const m = x.match(new RegExp(`<(?:\\w+:)?${t}\\b[^>]*>([\\s\\S]*?)</(?:\\w+:)?${t}>`)); return m ? m[1].trim() : ""; };
+const docTag = (doc: string) => doc.length === 14 ? `<CNPJ>${doc}</CNPJ>` : `<CPF>${doc}</CPF>`;
+async function gunzip(s: string) { const ds = new DecompressionStream("gzip"); const st = new Blob([ub64(s)]).stream().pipeThrough(ds); return await new Response(st).text(); }
+const dataBR = (d: string) => (d || "").slice(0, 10) || null;
+
+// ---------- assinatura do evento (XMLDSig, RSA-SHA1, C14N) ----------
+function assina(xmlInf: string, id: string, C: any) {
+  const md = forge.md.sha1.create(); md.update(xmlInf, "utf8"); const dig = forge.util.encode64(md.digest().bytes());
+  const si = `<SignedInfo xmlns="http://www.w3.org/2000/09/xmldsig#"><CanonicalizationMethod Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"></CanonicalizationMethod><SignatureMethod Algorithm="http://www.w3.org/2000/09/xmldsig#rsa-sha1"></SignatureMethod><Reference URI="#${id}"><Transforms><Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"></Transform><Transform Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"></Transform></Transforms><DigestMethod Algorithm="http://www.w3.org/2000/09/xmldsig#sha1"></DigestMethod><DigestValue>${dig}</DigestValue></Reference></SignedInfo>`;
+  const m2 = forge.md.sha1.create(); m2.update(si, "utf8"); const sig = forge.util.encode64(C.key.sign(m2));
+  const certB64 = forge.util.encode64(forge.asn1.toDer(forge.pki.certificateToAsn1(C.cert)).getBytes());
+  return `<Signature xmlns="http://www.w3.org/2000/09/xmldsig#">${si.replace(' xmlns="http://www.w3.org/2000/09/xmldsig#"', "")}<SignatureValue>${sig}</SignatureValue><KeyInfo><X509Data><X509Certificate>${certB64}</X509Certificate></X509Data></KeyInfo></Signature>`;
+}
+async function ciencia(chave: string, doc: string, C: any) {
+  const id = `ID210210${chave}01`; const agora = new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 19) + "-03:00";
+  const inf = `<infEvento Id="${id}"><cOrgao>91</cOrgao><tpAmb>1</tpAmb>${docTag(doc)}<chNFe>${chave}</chNFe><dhEvento>${agora}</dhEvento><tpEvento>210210</tpEvento><nSeqEvento>1</nSeqEvento><verEvento>1.00</verEvento><detEvento versao="1.00"><descEvento>Ciencia da Operacao</descEvento></detEvento></infEvento>`;
+  const infC14n = inf.replace("<infEvento ", '<infEvento xmlns="http://www.portalfiscal.inf.br/nfe" ');
+  const env = `<envEvento xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00"><idLote>${Date.now().toString().slice(-15)}</idLote><evento versao="1.00">${inf}${assina(infC14n, id, C)}</evento></envEvento>`;
+  const t = await soap(URL_EVT, "http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4/nfeRecepcaoEventoNF", `<nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4">${env}</nfeDadosMsg>`, C);
+  const ret = tag(t, "retEvento") || t; const cs = tag(ret, "cStat"); return { ok: cs === "135" || cs === "573" || cs === "136", cStat: cs, motivo: tag(ret, "xMotivo") };
+}
+
+// ---------- distribuição ----------
+async function grava(e: any, xml: string, schema: string, nsu: string) {
+  const fz = e.fazenda_id;
+  if (/^resNFe/.test(schema)) {
+    const ch = tag(xml, "chNFe"); if (!ch) return 0;
+    const sit = tag(xml, "cSitNFe"); const { data: ja } = await adm.from("notas_fiscais").select("id").eq("fazenda_id", fz).eq("chave", ch).maybeSingle(); if (ja) return 0;
+    await adm.from("notas_fiscais").insert({ fazenda_id: fz, chave: ch, numero: ch.slice(25, 34).replace(/^0+/, ""), serie: ch.slice(22, 25).replace(/^0+/, "") || "0", data_emissao: tag(xml, "dhEmi") || null,
+      emitente_nome: tag(xml, "xNome"), emitente_doc: tag(xml, "CNPJ") || tag(xml, "CPF"), emitente_uf: null, destinatario_nome: e.nome, destinatario_doc: e.cpf_cnpj, valor_total: Number(tag(xml, "vNF")) || 0,
+      situacao_sefaz: sit === "3" ? "Cancelada" : sit === "2" ? "Denegada" : "Autorizada", manifestacao: "Sem manifestação", status: sit === "3" ? "Cancelada" : sit === "2" ? "Denegada" : "Nova", completa: false,
+      dados: { origem: "sefaz", nsu, schema } });
+    return 1;
+  }
+  if (/^procNFe/.test(schema)) {
+    const inf = tag(xml, "infNFe"); const ch = (xml.match(/Id="NFe(\d{44})"/) || [])[1]; if (!ch) return 0;
+    const emit = tag(inf, "emit"), dest = tag(inf, "dest"), ide = tag(inf, "ide");
+    const row: any = { fazenda_id: fz, chave: ch, numero: tag(ide, "nNF"), serie: tag(ide, "serie"), data_emissao: tag(ide, "dhEmi") || tag(ide, "dEmi") || null, natureza_operacao: tag(ide, "natOp"),
+      emitente_nome: tag(emit, "xNome"), emitente_doc: tag(emit, "CNPJ") || tag(emit, "CPF"), emitente_uf: tag(tag(emit, "enderEmit"), "UF"), destinatario_nome: tag(dest, "xNome") || e.nome, destinatario_doc: e.cpf_cnpj,
+      valor_total: Number(tag(tag(inf, "ICMSTot"), "vNF")) || 0, situacao_sefaz: "Autorizada", completa: true, xml };
+    const { data: ja } = await adm.from("notas_fiscais").select("id,completa").eq("fazenda_id", fz).eq("chave", ch).maybeSingle();
+    if (ja) { if (!ja.completa) await adm.from("notas_fiscais").update(row).eq("id", ja.id); return 0; }
+    await adm.from("notas_fiscais").insert({ ...row, manifestacao: "Sem manifestação", status: "Nova", dados: { origem: "sefaz", nsu, schema } }); return 1;
+  }
+  if (/^(resEvento|procEventoNFe)/.test(schema)) {
+    const ch = tag(xml, "chNFe"), tp = tag(xml, "tpEvento"); if (!ch) return 0;
+    if (tp === "110111") await adm.from("notas_fiscais").update({ situacao_sefaz: "Cancelada", status: "Cancelada" }).eq("fazenda_id", fz).eq("chave", ch);
+    if (tp === "210210") await adm.from("notas_fiscais").update({ manifestacao: "Ciência" }).eq("fazenda_id", fz).eq("chave", ch).eq("manifestacao", "Sem manifestação");
+  }
+  return 0;
+}
+async function consulta(e: any, C: any, corpo: string) {
+  const doc = so(e.cpf_cnpj);
+  const t = await soap(URL_DIST, "http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe/nfeDistDFeInteresse",
+    `<nfeDistDFeInteresse xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe"><nfeDadosMsg><distDFeInt xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.01"><tpAmb>1</tpAmb><cUFAutor>${UF_AUTOR}</cUFAutor>${docTag(doc)}${corpo}</distDFeInt></nfeDadosMsg></nfeDistDFeInteresse>`, C);
+  const r = tag(t, "retDistDFeInt") || t; const docs: any[] = [];
+  for (const m of r.matchAll(/<docZip NSU="(\d+)" schema="([^"]+)">([^<]+)<\/docZip>/g)) docs.push({ nsu: m[1], schema: m[2], xml: await gunzip(m[3]) });
+  return { cStat: tag(r, "cStat"), motivo: tag(r, "xMotivo"), ult: tag(r, "ultNSU"), max: tag(r, "maxNSU"), docs };
+}
+async function capturaEmissor(e: any, forcar = false) {
+  const { data: d0 } = await adm.from("nfe_dist").select("*").eq("emissor_id", e.id).maybeSingle();
+  const D = d0 || { emissor_id: e.id, ult_nsu: "000000000000000" };
+  if (!forcar && d0?.proxima && new Date(d0.proxima) > new Date()) return { emissor: e.nome, pulou: "aguardando o intervalo da SEFAZ", proxima: d0.proxima };
+  const C = await certDo(e.id); let novas = 0, voltas = 0, ult = D.ult_nsu || "000000000000000", st = "", mot = "", max = D.max_nsu || "", espera = 60;
+  try {
+    while (voltas++ < 20) {
+      const R = await consulta(e, C, `<distNSU><ultNSU>${ult}</ultNSU></distNSU>`); st = R.cStat; mot = R.motivo;
+      if (R.cStat === "138") { for (const x of R.docs) novas += await grava(e, x.xml, x.schema, x.nsu); ult = R.ult || ult; max = R.max || max; if (!R.max || ult >= R.max) break; continue; }
+      if (R.cStat === "137") { ult = R.ult || ult; max = R.max || max; break; }
+      espera = 61; break; // 656 consumo indevido ou outro: espera 1 h
+    }
+    // ciência da operação automática nas notas só com resumo
+    let cienc = 0; if (e.ciencia_auto) { const { data: ps } = await adm.from("notas_fiscais").select("id,chave").eq("fazenda_id", e.fazenda_id).eq("destinatario_doc", e.cpf_cnpj).eq("manifestacao", "Sem manifestação").eq("completa", false).neq("status", "Cancelada").limit(20);
+      for (const p of ps || []) { const r = await ciencia(p.chave, so(e.cpf_cnpj), C); if (r.ok) { cienc++; await adm.from("notas_fiscais").update({ manifestacao: "Ciência", manifestacao_data: new Date().toISOString() }).eq("id", p.id); } } }
+    await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + espera * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_status: `${st} ${mot}`.trim(), ultimo_erro: null, notas_novas: novas });
+    return { emissor: e.nome, cStat: st, motivo: mot, novas, ciencia: cienc, ult, max };
+  } catch (err) {
+    await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + 61 * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_erro: String((err as Error).message || err).slice(0, 500) });
+    return { emissor: e.nome, erro: String((err as Error).message || err) };
+  }
+}
+// notas com ciência há mais de 1 h e ainda sem XML: pede pela chave
+async function completa(e: any) {
+  const { data: ps } = await adm.from("notas_fiscais").select("id,chave,manifestacao_data").eq("fazenda_id", e.fazenda_id).eq("destinatario_doc", e.cpf_cnpj).eq("completa", false).eq("manifestacao", "Ciência").lt("manifestacao_data", new Date(Date.now() - 3600e3).toISOString()).limit(10);
+  if (!ps?.length) return 0; const C = await certDo(e.id); let n = 0;
+  for (const p of ps) { const R = await consulta(e, C, `<consChNFe><chNFe>${p.chave}</chNFe></consChNFe>`); for (const x of R.docs) if (/^procNFe/.test(x.schema)) { await grava(e, x.xml, x.schema, x.nsu); n++; } }
+  return n;
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: H });
+  try {
+    const body = await req.json().catch(() => ({}));
+    const cron = req.headers.get("x-cron") === Deno.env.get("NFE_CRON_TOKEN");
+    if (!cron) { // só usuário com acesso de administrador
+      const tok = (req.headers.get("authorization") || "").replace(/^Bearer /i, "");
+      const u = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: `Bearer ${tok}` } }, auth: { persistSession: false } });
+      const { data: us } = await u.auth.getUser(tok); if (!us?.user) return resp({ erro: "Entre no sistema para continuar" }, 401);
+      const { data: ok } = await u.rpc("eh_admin_acesso"); if (!ok) return resp({ erro: "Somente administrador pode mexer nos certificados" }, 403);
+    }
+    if (body.acao === "salvar") {
+      const { data: e } = await adm.from("emissores_fiscais").select("*").eq("id", body.emissor_id).maybeSingle(); if (!e) return resp({ erro: "Emissor não encontrado" }, 400);
+      let C; try { C = abrePfx(body.pfx, body.senha || ""); } catch (_) { return resp({ erro: "Não foi possível abrir o certificado: confira o arquivo (.pfx ou .p12) e a senha" }, 400); }
+      const docE = so(e.cpf_cnpj); if (C.doc && docE && C.doc !== docE) return resp({ erro: `Este certificado é de ${C.cn} (documento ${C.doc}), não do emissor ${e.nome} (${e.cpf_cnpj})` }, 400);
+      if (C.validade < new Date().toISOString().slice(0, 10)) return resp({ erro: `Este certificado venceu em ${C.validade.split("-").reverse().join("/")}` }, 400);
+      const { enc, iv } = await cifra(JSON.stringify({ pfx: body.pfx, senha: body.senha || "" }));
+      await adm.from("certificados_a1").upsert({ emissor_id: e.id, titular: C.cn, doc: C.doc, validade: C.validade, enc, iv, atualizado_em: new Date().toISOString() });
+      await adm.from("emissores_fiscais").update({ certificado_validade: C.validade, cert_titular: C.cn, cert_enviado_em: new Date().toISOString() }).eq("id", e.id);
+      return resp({ ok: true, titular: C.cn, validade: C.validade });
+    }
+    if (body.acao === "remover") { await adm.from("certificados_a1").delete().eq("emissor_id", body.emissor_id); await adm.from("emissores_fiscais").update({ cert_enviado_em: null, captura_ativa: false, ciencia_auto: false }).eq("id", body.emissor_id); return resp({ ok: true }); }
+    if (body.acao === "capturar") {
+      let q = adm.from("emissores_fiscais").select("*").eq("ativo", true).not("cert_enviado_em", "is", null);
+      if (body.emissor_id) q = q.eq("id", body.emissor_id); else q = q.eq("captura_ativa", true);
+      const { data: es } = await q; const out = [];
+      for (const e of es || []) { const r: any = await capturaEmissor(e, false); try { r.completadas = await completa(e); } catch (_) { /* */ } out.push(r); }
+      return resp({ ok: true, resultado: out });
+    }
+    return resp({ erro: "ação desconhecida" }, 400);
+  } catch (err) { return resp({ erro: String((err as Error).message || err) }, 500); }
+});
