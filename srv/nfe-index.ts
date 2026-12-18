@@ -153,7 +153,7 @@ async function capturaEmissor(e: any, forcar = false) {
       const R = await consulta(e, C, `<distNSU><ultNSU>${ult}</ultNSU></distNSU>`); st = R.cStat; mot = R.motivo;
       if (R.cStat === "138") { for (const x of R.docs) { const k = x.schema.split("_")[0]; tipos[k] = (tipos[k] || 0) + 1; novas += await grava(e, x.xml, x.schema, x.nsu); } ult = R.ult || ult; max = R.max || max; if (!R.max || ult >= R.max) break; continue; }
       if (R.cStat === "137") { ult = R.ult || ult; max = R.max || max; break; }
-      espera = 61; break; // 656 consumo indevido ou outro: espera 1 h
+      if (R.ult && R.ult > ult) ult = R.ult; if (R.max) max = R.max; espera = 61; break; // 656 consumo indevido ou outro: espera 1 h
     }
     // ciência da operação automática nas notas só com resumo
     let cienc = 0; if (e.ciencia_auto) { const { data: ps } = await adm.from("notas_fiscais").select("id,chave").eq("fazenda_id", e.fazenda_id).in("destinatario_doc", [so(e.cpf_cnpj), e.cpf_cnpj]).eq("manifestacao", "Sem manifestação").eq("completa", false).neq("status", "Cancelada").limit(20);
@@ -167,7 +167,7 @@ async function capturaEmissor(e: any, forcar = false) {
 }
 // notas com ciência há mais de 1 h e ainda sem XML: pede pela chave
 async function completa(e: any) {
-  const { data: ps } = await adm.from("notas_fiscais").select("id,chave,manifestacao_data").eq("fazenda_id", e.fazenda_id).in("destinatario_doc", [so(e.cpf_cnpj), e.cpf_cnpj]).eq("completa", false).eq("manifestacao", "Ciência").lt("manifestacao_data", new Date(Date.now() - 3600e3).toISOString()).limit(10);
+  const { data: ps } = await adm.from("notas_fiscais").select("id,chave,manifestacao_data").eq("fazenda_id", e.fazenda_id).in("destinatario_doc", [so(e.cpf_cnpj), e.cpf_cnpj]).eq("completa", false).eq("manifestacao", "Ciência").or(`manifestacao_data.is.null,manifestacao_data.lt.${new Date(Date.now() - 3600e3).toISOString()}`).neq("status", "Cancelada").order("data_emissao", { ascending: false }).limit(10);
   if (!ps?.length) return 0; const C = await certDo(e.id); let n = 0;
   for (const p of ps) { const R = await consulta(e, C, `<consChNFe><chNFe>${p.chave}</chNFe></consChNFe>`); for (const x of R.docs) if (/^procNFe/.test(x.schema)) { await grava(e, x.xml, x.schema, x.nsu); n++; } }
   return n;
