@@ -19,11 +19,12 @@ alter table public.log_alteracoes enable row level security;
 drop policy if exists log_alt_ler on public.log_alteracoes;
 create policy log_alt_ler on public.log_alteracoes for select to authenticated using (public.eh_admin_acesso());
 revoke insert, update, delete on public.log_alteracoes from anon, authenticated;
+grant select on public.log_alteracoes to authenticated;
 
 create or replace function public.log_trg() returns trigger language plpgsql security definer set search_path = public as $$
 declare
   u uuid := auth.uid(); n text; o jsonb; nw jsonb; ch jsonb := '{}'::jsonb; k text;
-  ign text[] := array['atualizado_em','sinc_em','visto_em','ultimo_acesso','ultimo_acesso_em','online_em','ultima_atividade'];
+  ign text[] := array['atualizado_em','sinc_em','visto_em','ultimo_acesso','ultimo_acesso_em','online_em','ultima_atividade','ultimo_uso','ultimo_ping','visto','online'];
   gr text[] := array['xml','foto','fotos','imagem','pfx'];
 begin
   if TG_OP = 'INSERT' then nw := to_jsonb(NEW);
