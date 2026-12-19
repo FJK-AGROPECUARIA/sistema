@@ -1,5 +1,5 @@
 // Notas fiscais pela SEFAZ (Distribuição DF-e) com o certificado A1 de cada emissor.
-// ações: salvar (certificado), capturar (agendado ou manual), status
+// ações: salvar (certificado), capturar (agendado ou manual), situacao (confere na SEFAZ se a nota está autorizada/cancelada), status
 import forge from "npm:node-forge@1.3.1";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { unzipSync } from "npm:fflate@0.8.2";
@@ -195,6 +195,32 @@ async function capturaEmissor(e: any, forcar = false) {
     return { emissor: e.nome, erro: String((err as Error).message || err) };
   }
 }
+// ---------- situação da nota na SEFAZ (consulta protocolo, no autorizador da UF do emitente) ----------
+const WS_SIT: Record<string, string> = {
+  "13": "https://nfe.sefaz.am.gov.br/services2/services/NfeConsulta4",
+  "29": "https://nfe.sefaz.ba.gov.br/webservices/NFeConsultaProtocolo4/NFeConsultaProtocolo4.asmx",
+  "52": "https://nfe.sefaz.go.gov.br/nfe/services/NFeConsultaProtocolo4",
+  "31": "https://nfe.fazenda.mg.gov.br/nfe2/services/NFeConsultaProtocolo4",
+  "50": "https://nfe.sefaz.ms.gov.br/ws/NFeConsultaProtocolo4",
+  "51": "https://nfe.sefaz.mt.gov.br/nfews/v2/services/NfeConsulta4",
+  "26": "https://nfe.sefaz.pe.gov.br/nfe-service/services/NFeConsultaProtocolo4",
+  "41": "https://nfe.sefa.pr.gov.br/nfe/NFeConsultaProtocolo4",
+  "43": "https://nfe.sefazrs.rs.gov.br/ws/NfeConsulta/NfeConsulta4.asmx",
+  "35": "https://nfe.fazenda.sp.gov.br/ws/nfeconsultaprotocolo4.asmx",
+  "21": "https://www.sefazvirtual.fazenda.gov.br/NFeConsultaProtocolo4/NFeConsultaProtocolo4.asmx",
+};
+const WS_SVRS = "https://nfe.svrs.rs.gov.br/ws/NfeConsulta/NfeConsulta4.asmx"; // demais UFs (inclui o Pará)
+async function situacao(chave: string, C: any) {
+  const url = WS_SIT[chave.slice(0, 2)] || WS_SVRS;
+  const t = await soap(url, "http://www.portalfiscal.inf.br/nfe/wsdl/NFeConsultaProtocolo4/nfeConsultaNF",
+    `<nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeConsultaProtocolo4"><consSitNFe xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><tpAmb>1</tpAmb><xServ>CONSULTAR</xServ><chNFe>${chave}</chNFe></consSitNFe></nfeDadosMsg>`, C);
+  const r = tag(t, "retConsSitNFe") || t, cs = tag(r, "cStat"), mot = tag(r, "xMotivo");
+  // cancelamento: cStat 101/151/155 ou evento 110111 homologado na lista de eventos da nota
+  let canc: any = null; for (const m of r.matchAll(/<procEventoNFe[\s\S]*?<\/procEventoNFe>/g)) { const ev = m[0]; if (tag(ev, "tpEvento") === "110111" && ["135", "136", "155"].includes(tag(tag(ev, "retEvento"), "cStat"))) canc = { data: dataBR(tag(tag(ev, "infEvento"), "dhEvento")), just: tag(ev, "xJust") }; }
+  const sit = canc || ["101", "151", "155"].includes(cs) ? "Cancelada" : ["110", "205", "301", "302", "303"].includes(cs) ? "Denegada" : ["100", "150"].includes(cs) ? "Autorizada" : "";
+  return { sit, cStat: cs, motivo: mot, canc };
+}
+
 // notas com ciência há mais de 1 h e ainda sem XML: pede pela chave
 async function completa(e: any) {
   const { data: ps0 } = await adm.from("notas_fiscais").select("id,chave,manifestacao_data,destinatario_doc,destinatario_nome").eq("fazenda_id", e.fazenda_id).eq("completa", false).eq("manifestacao", "Ciência").or(`manifestacao_data.is.null,manifestacao_data.lt.${new Date(Date.now() - 3600e3).toISOString()}`).neq("status", "Cancelada").order("data_emissao", { ascending: false }).limit(200);
@@ -235,6 +261,23 @@ Deno.serve(async (req) => {
       if (body.emissor_id) q = q.eq("id", body.emissor_id); else q = q.eq("captura_ativa", true);
       const { data: es } = await q; const out = [];
       for (const e of es || []) { const r: any = await capturaEmissor(e, false); try { r.completadas = await completa(e); } catch (_) { /* */ } out.push(r); }
+      return resp({ ok: true, resultado: out });
+    }
+    if (body.acao === "situacao") { // confere na SEFAZ as notas pedidas (até 25 por chamada) e grava a situação
+      const ids = (body.ids || []).slice(0, 25); if (!ids.length) return resp({ ok: true, resultado: [] });
+      const { data: ns } = await adm.from("notas_fiscais").select("id,fazenda_id,chave,status,situacao_sefaz,destinatario_doc,destinatario_nome").in("id", ids);
+      const { data: es } = await adm.from("emissores_fiscais").select("*").eq("ativo", true).not("cert_enviado_em", "is", null);
+      const certs: Record<string, any> = {}; const out = [];
+      for (const n of ns || []) {
+        const ch = so(n.chave); if (ch.length !== 44) { out.push({ id: n.id, erro: "sem chave" }); continue; }
+        const e = (es || []).find((x: any) => x.fazenda_id === n.fazenda_id && doDele(x, n)) || (es || []).find((x: any) => x.fazenda_id === n.fazenda_id) || (es || [])[0];
+        if (!e) { out.push({ id: n.id, erro: "nenhum certificado A1 enviado" }); continue; }
+        try { const C = certs[e.id] || (certs[e.id] = await certDo(e.id)); const r = await situacao(ch, C);
+          if (r.sit === "Cancelada" || r.sit === "Denegada") { const up: any = { situacao_sefaz: r.sit, status: r.sit }; if (r.canc) { up.cancelamento_data = r.canc.data; up.cancelamento_just = r.canc.just || null; } await adm.from("notas_fiscais").update(up).eq("id", n.id); }
+          else if (r.sit === "Autorizada" && n.situacao_sefaz !== "Autorizada") await adm.from("notas_fiscais").update({ situacao_sefaz: "Autorizada" }).eq("id", n.id);
+          out.push({ id: n.id, sit: r.sit, antes: n.status, cStat: r.cStat, motivo: r.motivo }); }
+        catch (x) { out.push({ id: n.id, erro: String((x as Error).message || x).slice(0, 200) }); }
+      }
       return resp({ ok: true, resultado: out });
     }
     return resp({ erro: "ação desconhecida" }, 400);
