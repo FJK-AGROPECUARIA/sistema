@@ -1,5 +1,5 @@
 // Notas fiscais pela SEFAZ (Distribuição DF-e) com o certificado A1 de cada emissor.
-// ações: salvar (certificado), capturar (agendado ou manual), situacao (confere na SEFAZ se a nota está autorizada/cancelada), status
+// ações: salvar (certificado), capturar (agendado ou manual), situacao (🔍 de uma nota), conferir (notas dos últimos 31 dias; agendado nos dias 1 e 15), status
 import forge from "npm:node-forge@1.3.1";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { unzipSync } from "npm:fflate@0.8.2";
@@ -221,6 +221,37 @@ async function situacao(chave: string, C: any) {
   return { sit, cStat: cs, motivo: mot, canc };
 }
 
+// confere a situação de uma lista de notas; pula a nota consultada há menos de `horas` (proteção contra consumo indevido),
+// faz uma pausa entre consultas e para tudo se a SEFAZ acusar consumo indevido (656); nota cancelada que já estava lançada vira pendência
+async function confereNotas(ids: string[], horas: number, pausa = 0) {
+  const out: any[] = []; if (!ids.length) return out;
+  const { data: es } = await adm.from("emissores_fiscais").select("*").eq("ativo", true).not("cert_enviado_em", "is", null);
+  const certs: Record<string, any> = {}; let parar = "";
+  for (let k = 0; k < ids.length; k += 100) {
+    const { data: ns } = await adm.from("notas_fiscais").select("id,fazenda_id,chave,numero,emitente_nome,valor_total,status,situacao_sefaz,destinatario_doc,destinatario_nome,dados").in("id", ids.slice(k, k + 100));
+    for (const n of ns || []) {
+      if (parar) { out.push({ id: n.id, erro: parar }); continue; }
+      const ult = n.dados?.sit_em ? new Date(n.dados.sit_em).getTime() : 0;
+      if (ult && Date.now() - ult < horas * 3600e3) { out.push({ id: n.id, sit: n.dados.sit || n.situacao_sefaz, pulou: true, quando: n.dados.sit_em }); continue; }
+      const ch = so(n.chave); if (ch.length !== 44) { out.push({ id: n.id, erro: "sem chave" }); continue; }
+      const e = (es || []).find((x: any) => x.fazenda_id === n.fazenda_id && doDele(x, n)) || (es || []).find((x: any) => x.fazenda_id === n.fazenda_id) || (es || [])[0];
+      if (!e) { out.push({ id: n.id, erro: "nenhum certificado A1 enviado" }); continue; }
+      try { const C = certs[e.id] || (certs[e.id] = await certDo(e.id)); const r = await situacao(ch, C);
+        if (r.cStat === "656") { parar = "SEFAZ pediu para aguardar (consumo indevido); o restante fica para a próxima conferência"; out.push({ id: n.id, erro: parar }); continue; }
+        const up: any = { dados: { ...(n.dados || {}), sit_em: new Date().toISOString(), sit: r.sit || null } };
+        if (r.sit === "Cancelada" || r.sit === "Denegada") { up.situacao_sefaz = r.sit; up.status = r.sit; if (r.canc) { up.cancelamento_data = r.canc.data; up.cancelamento_just = r.canc.just || null; }
+          if (n.status === "Internalizada") await adm.from("pendencias").insert({ fazenda_id: n.fazenda_id, tipo: "Geral", data: new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10),
+            titulo: `NF ${n.numero} – ${n.emitente_nome} ${r.sit.toLowerCase()} na SEFAZ com lançamento no financeiro`, descricao: `A nota (valor R$ ${Number(n.valor_total || 0).toFixed(2).replace(".", ",")}) foi ${r.sit.toLowerCase()} pelo emitente. Confira e, se for o caso, exclua o lançamento no Financeiro.`, dados: { nota_id: n.id, chave: ch } }); }
+        else if (r.sit === "Autorizada" && n.situacao_sefaz !== "Autorizada") up.situacao_sefaz = "Autorizada";
+        await adm.from("notas_fiscais").update(up).eq("id", n.id);
+        out.push({ id: n.id, sit: r.sit, antes: n.status, cStat: r.cStat, motivo: r.motivo }); }
+      catch (x) { out.push({ id: n.id, erro: String((x as Error).message || x).slice(0, 200) }); }
+      if (pausa) await new Promise((ok) => setTimeout(ok, pausa));
+    }
+  }
+  return out;
+}
+
 // notas com ciência há mais de 1 h e ainda sem XML: pede pela chave
 async function completa(e: any) {
   const { data: ps0 } = await adm.from("notas_fiscais").select("id,chave,manifestacao_data,destinatario_doc,destinatario_nome").eq("fazenda_id", e.fazenda_id).eq("completa", false).eq("manifestacao", "Ciência").or(`manifestacao_data.is.null,manifestacao_data.lt.${new Date(Date.now() - 3600e3).toISOString()}`).neq("status", "Cancelada").order("data_emissao", { ascending: false }).limit(200);
@@ -263,22 +294,13 @@ Deno.serve(async (req) => {
       for (const e of es || []) { const r: any = await capturaEmissor(e, false); try { r.completadas = await completa(e); } catch (_) { /* */ } out.push(r); }
       return resp({ ok: true, resultado: out });
     }
-    if (body.acao === "situacao") { // confere na SEFAZ as notas pedidas (até 25 por chamada) e grava a situação
-      const ids = (body.ids || []).slice(0, 25); if (!ids.length) return resp({ ok: true, resultado: [] });
-      const { data: ns } = await adm.from("notas_fiscais").select("id,fazenda_id,chave,status,situacao_sefaz,destinatario_doc,destinatario_nome").in("id", ids);
-      const { data: es } = await adm.from("emissores_fiscais").select("*").eq("ativo", true).not("cert_enviado_em", "is", null);
-      const certs: Record<string, any> = {}; const out = [];
-      for (const n of ns || []) {
-        const ch = so(n.chave); if (ch.length !== 44) { out.push({ id: n.id, erro: "sem chave" }); continue; }
-        const e = (es || []).find((x: any) => x.fazenda_id === n.fazenda_id && doDele(x, n)) || (es || []).find((x: any) => x.fazenda_id === n.fazenda_id) || (es || [])[0];
-        if (!e) { out.push({ id: n.id, erro: "nenhum certificado A1 enviado" }); continue; }
-        try { const C = certs[e.id] || (certs[e.id] = await certDo(e.id)); const r = await situacao(ch, C);
-          if (r.sit === "Cancelada" || r.sit === "Denegada") { const up: any = { situacao_sefaz: r.sit, status: r.sit }; if (r.canc) { up.cancelamento_data = r.canc.data; up.cancelamento_just = r.canc.just || null; } await adm.from("notas_fiscais").update(up).eq("id", n.id); }
-          else if (r.sit === "Autorizada" && n.situacao_sefaz !== "Autorizada") await adm.from("notas_fiscais").update({ situacao_sefaz: "Autorizada" }).eq("id", n.id);
-          out.push({ id: n.id, sit: r.sit, antes: n.status, cStat: r.cStat, motivo: r.motivo }); }
-        catch (x) { out.push({ id: n.id, erro: String((x as Error).message || x).slice(0, 200) }); }
-      }
-      return resp({ ok: true, resultado: out });
+    if (body.acao === "situacao") { // 🔍 de uma nota (ou poucas): no máximo uma consulta por nota a cada 12 h
+      return resp({ ok: true, resultado: await confereNotas((body.ids || []).slice(0, 5), 12) });
+    }
+    if (body.acao === "conferir") { // agendado (dias 1 e 15) ou rodado pelo administrador: notas dos últimos N dias ainda não canceladas
+      const dias = Math.min(Number(body.dias) || 31, 60), de = new Date(Date.now() - dias * 864e5).toISOString().slice(0, 10);
+      const { data: ns } = await adm.from("notas_fiscais").select("id").gte("data_emissao", de).not("status", "in", '("Cancelada","Denegada")').not("chave", "is", null).limit(2000);
+      return resp({ ok: true, resultado: await confereNotas((ns || []).map((x: any) => x.id), 12, 400) });
     }
     return resp({ erro: "ação desconhecida" }, 400);
   } catch (err) { return resp({ erro: String((err as Error).message || err) }, 500); }
