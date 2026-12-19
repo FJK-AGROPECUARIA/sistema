@@ -250,8 +250,10 @@ async function confereNotas(ids: string[], horas: number, pausa = 0) {
         if (r.cStat === "656") { parar = "SEFAZ pediu para aguardar (consumo indevido); o restante fica para a próxima conferência"; out.push({ id: n.id, erro: parar }); continue; }
         const up: any = { dados: { ...(n.dados || {}), sit_em: new Date().toISOString(), sit: r.sit || null } };
         if (r.sit === "Cancelada" || r.sit === "Denegada") { up.situacao_sefaz = r.sit; up.status = r.sit; if (r.canc) { up.cancelamento_data = r.canc.data; up.cancelamento_just = r.canc.just || null; }
-          if (n.status === "Internalizada") await adm.from("pendencias").insert({ fazenda_id: n.fazenda_id, tipo: "Geral", data: new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10),
-            titulo: `NF ${n.numero} – ${n.emitente_nome} ${r.sit.toLowerCase()} na SEFAZ com lançamento no financeiro`, descricao: `A nota (valor R$ ${Number(n.valor_total || 0).toFixed(2).replace(".", ",")}) foi ${r.sit.toLowerCase()} pelo emitente. Confira e, se for o caso, exclua o lançamento no Financeiro.`, dados: { nota_id: n.id, chave: ch } }); }
+          if (n.status === "Internalizada") { const pd: any = { fazenda_id: n.fazenda_id, tipo: "Geral", data: new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10),
+              titulo: `NF ${n.numero} – ${n.emitente_nome} ${r.sit.toLowerCase()} na SEFAZ com lançamento no financeiro`, descricao: `A nota (valor R$ ${Number(n.valor_total || 0).toFixed(2).replace(".", ",")}) foi ${r.sit.toLowerCase()} pelo emitente. Confira e, se for o caso, exclua o lançamento no Financeiro.` };
+            let pe = await adm.from("pendencias").insert({ ...pd, dados: { nota_id: n.id, chave: ch } }).select("id"); if (pe.error) pe = await adm.from("pendencias").insert(pd).select("id");
+            if (pe.error) console.error("pendência da NF " + n.numero + ": " + pe.error.message); } }
         else if (r.sit === "Autorizada" && n.situacao_sefaz !== "Autorizada") up.situacao_sefaz = "Autorizada";
         await adm.from("notas_fiscais").update(up).eq("id", n.id);
         out.push({ id: n.id, sit: r.sit, antes: n.status, cStat: r.cStat, motivo: r.motivo }); }
