@@ -301,8 +301,11 @@ Deno.serve(async (req) => {
     }
     if (body.acao === "conferir") { // agendado (dias 1 e 15) ou rodado pelo administrador: notas dos últimos N dias ainda não canceladas
       const dias = Math.min(Number(body.dias) || 31, 60), de = new Date(Date.now() - dias * 864e5).toISOString().slice(0, 10);
-      const { data: ns } = await adm.from("notas_fiscais").select("id").gte("data_emissao", de).not("status", "in", '("Cancelada","Denegada")').not("chave", "is", null).limit(2000);
-      return resp({ ok: true, resultado: await confereNotas((ns || []).map((x: any) => x.id), 12, 400) });
+      // cada chamada confere até 60 notas ainda não conferidas nas últimas 12 h (o agendamento chama de hora em hora nesses dias até terminar)
+      const { data: ns } = await adm.from("notas_fiscais").select("id,dados").gte("data_emissao", de).not("status", "in", '("Cancelada","Denegada")').not("chave", "is", null).limit(3000);
+      const lim = Date.now() - 12 * 3600e3, faltam = (ns || []).filter((x: any) => !x.dados?.sit_em || new Date(x.dados.sit_em).getTime() < lim);
+      const res = await confereNotas(faltam.slice(0, 60).map((x: any) => x.id), 12, 400);
+      return resp({ ok: true, conferidas: res.length, restantes: Math.max(0, faltam.length - 60), resultado: res });
     }
     return resp({ erro: "ação desconhecida" }, 400);
   } catch (err) { return resp({ erro: String((err as Error).message || err) }, 500); }
