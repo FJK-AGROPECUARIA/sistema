@@ -85,6 +85,14 @@ async function soap(url: string, action: string, body: string, C: any) {
   if (data?.erro) throw new Error("SEFAZ: " + data.erro);
   const t = String(data?.body || ""); if (data?.status >= 400 && !/<soap/i.test(t)) throw new Error(`SEFAZ respondeu ${data.status}`); return t;
 }
+// pelo banco (aceita a renegociação TLS de algumas SEFAZ, ex.: SP e GO), conferindo o servidor com a cadeia ICP-Brasil
+async function soapCA(url: string, action: string, body: string, C: any) {
+  const env = `<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap12="http://www.w3.org/2003/05/soap-envelope"><soap12:Body>${body}</soap12:Body></soap12:Envelope>`;
+  const { data, error } = await adm.rpc("nfe_soap_ca", { p_url: url, p_action: action, p_body: env, p_cert: C.certPem, p_key: C.keyPem, p_ca: (await acsICP()).join("\n") });
+  if (error) throw new Error("falha ao chamar a SEFAZ: " + error.message);
+  if (data?.erro) throw new Error("SEFAZ: " + data.erro);
+  const t = String(data?.body || ""); if (data?.status >= 400 && !/<soap/i.test(t)) throw new Error(`SEFAZ respondeu ${data.status}`); return t;
+}
 // Serviço de eventos (ciência): o servidor www.nfe.fazenda.gov.br usa a cadeia ICP-Brasil, que não vem nas listas comuns
 // de autoridades. A cadeia oficial é baixada do repositório da ICP-Brasil (acraiz.icpbrasil.gov.br, conexão conferida)
 // e usada para conferir o servidor da SEFAZ; nenhuma conferência de segurança é desligada.
@@ -215,7 +223,7 @@ async function situacao(chave: string, C: any) {
   const act = "http://www.portalfiscal.inf.br/nfe/wsdl/NFeConsultaProtocolo4/nfeConsultaNF";
   const corpo = `<nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeConsultaProtocolo4"><consSitNFe xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><tpAmb>1</tpAmb><xServ>CONSULTAR</xServ><chNFe>${chave}</chNFe></consSitNFe></nfeDadosMsg>`;
   // os servidores das SEFAZ estaduais usam a cadeia ICP-Brasil: conecta conferindo com ela (como no evento); se não der, tenta pelo banco
-  let t = ""; try { t = await soapEvt(url, act, corpo, C); } catch (x1) { try { t = await soap(url, act, corpo, C); } catch (x2) { throw new Error(String((x1 as Error).message || x1).slice(0, 150) + " | " + String((x2 as Error).message || x2).slice(0, 150)); } }
+  let t = ""; try { t = await soapEvt(url, act, corpo, C); } catch (x1) { try { t = await soapCA(url, act, corpo, C); } catch (x2) { throw new Error(String((x1 as Error).message || x1).slice(0, 150) + " | " + String((x2 as Error).message || x2).slice(0, 150)); } }
   const r = tag(t, "retConsSitNFe") || t, cs = tag(r, "cStat"), mot = tag(r, "xMotivo");
   // cancelamento: cStat 101/151/155 ou evento 110111 homologado na lista de eventos da nota
   let canc: any = null; for (const m of r.matchAll(/<procEventoNFe[\s\S]*?<\/procEventoNFe>/g)) { const ev = m[0]; if (tag(ev, "tpEvento") === "110111" && ["135", "136", "155"].includes(tag(tag(ev, "retEvento"), "cStat"))) canc = { data: dataBR(tag(tag(ev, "infEvento"), "dhEvento")), just: tag(ev, "xJust") }; }
