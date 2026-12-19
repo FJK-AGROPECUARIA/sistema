@@ -212,8 +212,10 @@ const WS_SIT: Record<string, string> = {
 const WS_SVRS = "https://nfe.svrs.rs.gov.br/ws/NfeConsulta/NfeConsulta4.asmx"; // demais UFs (inclui o Pará)
 async function situacao(chave: string, C: any) {
   const url = WS_SIT[chave.slice(0, 2)] || WS_SVRS;
-  const t = await soap(url, "http://www.portalfiscal.inf.br/nfe/wsdl/NFeConsultaProtocolo4/nfeConsultaNF",
-    `<nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeConsultaProtocolo4"><consSitNFe xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><tpAmb>1</tpAmb><xServ>CONSULTAR</xServ><chNFe>${chave}</chNFe></consSitNFe></nfeDadosMsg>`, C);
+  const act = "http://www.portalfiscal.inf.br/nfe/wsdl/NFeConsultaProtocolo4/nfeConsultaNF";
+  const corpo = `<nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeConsultaProtocolo4"><consSitNFe xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><tpAmb>1</tpAmb><xServ>CONSULTAR</xServ><chNFe>${chave}</chNFe></consSitNFe></nfeDadosMsg>`;
+  // os servidores das SEFAZ estaduais usam a cadeia ICP-Brasil: conecta conferindo com ela (como no evento); se não der, tenta pelo banco
+  let t = ""; try { t = await soapEvt(url, act, corpo, C); } catch (x1) { try { t = await soap(url, act, corpo, C); } catch (x2) { throw new Error(String((x1 as Error).message || x1).slice(0, 150) + " | " + String((x2 as Error).message || x2).slice(0, 150)); } }
   const r = tag(t, "retConsSitNFe") || t, cs = tag(r, "cStat"), mot = tag(r, "xMotivo");
   // cancelamento: cStat 101/151/155 ou evento 110111 homologado na lista de eventos da nota
   let canc: any = null; for (const m of r.matchAll(/<procEventoNFe[\s\S]*?<\/procEventoNFe>/g)) { const ev = m[0]; if (tag(ev, "tpEvento") === "110111" && ["135", "136", "155"].includes(tag(tag(ev, "retEvento"), "cStat"))) canc = { data: dataBR(tag(tag(ev, "infEvento"), "dhEvento")), just: tag(ev, "xJust") }; }
