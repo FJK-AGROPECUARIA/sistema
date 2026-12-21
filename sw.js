@@ -4,7 +4,7 @@
 const VERSAO_SW = 'fjk-sw-3'; // v3: a página fica guardada numa cópia só (antes cada conferência de versão guardava uma cópia nova)
 const DADOS = 'fjk-sw-1-dados'; // cache dos dados do banco: mantido entre versões
 const APP = ['./', './index.html', './manifest.json', './fjk-192.png', './fjk-512.png', './apple-touch-icon.png',
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css', 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
+  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css', 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js', 'https://unpkg.com/leaflet-rotate@0.2.8/dist/leaflet-rotate-src.js',
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2'];
 
 self.addEventListener('install', e => {
