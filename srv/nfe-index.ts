@@ -310,6 +310,20 @@ Deno.serve(async (req) => {
       for (const e of es || []) { const r: any = await capturaEmissor(e, false); try { r.completadas = await completa(e); } catch (_) { /* */ } out.push(r); }
       return resp({ ok: true, resultado: out });
     }
+    if (body.acao === "chave") { // busca uma nota pela chave de acesso, tentando o certificado de cada titular
+      const ch = so(body.chave); if (ch.length !== 44) return resp({ erro: "A chave precisa ter 44 números" }, 400);
+      let q = adm.from("emissores_fiscais").select("*").eq("ativo", true).not("cert_enviado_em", "is", null);
+      const { data: es } = await q; const tent: string[] = [];
+      for (const e of es || []) {
+        let R: any; try { R = await consulta(e, await certDo(e.id), `<consChNFe><chNFe>${ch}</chNFe></consChNFe>`); } catch (x) { tent.push(`${e.nome}: ${String((x as Error).message || x).slice(0, 150)}`); continue; }
+        const nf = R.docs.filter((d: any) => /^(procNFe|resNFe)/.test(d.schema)); if (!nf.length) { tent.push(`${e.nome}: ${R.cStat} ${R.motivo}`); continue; }
+        for (const d of R.docs) await grava(e, d.xml, d.schema, d.nsu);
+        const { data: n } = await adm.from("notas_fiscais").select("id,numero,emitente_nome,completa,manifestacao").eq("fazenda_id", e.fazenda_id).eq("chave", ch).maybeSingle();
+        if (n && !n.completa && e.ciencia_auto && n.manifestacao === "Sem manifestação") { try { const r = await ciencia(ch, so(e.cpf_cnpj), await certDo(e.id)); if (r.ok) await adm.from("notas_fiscais").update({ manifestacao: "Ciência", manifestacao_data: new Date().toISOString() }).eq("id", n.id); } catch (_) { /* */ } }
+        return resp({ ok: true, achou: true, titular: e.nome, numero: n?.numero, emitente: n?.emitente_nome, completa: !!n?.completa });
+      }
+      return resp({ ok: true, achou: false, tentativas: tent });
+    }
     if (body.acao === "situacao") { // 🔍 de uma nota (ou poucas): no máximo uma consulta por nota a cada 12 h
       return resp({ ok: true, resultado: await confereNotas((body.ids || []).slice(0, 5), 12) });
     }
