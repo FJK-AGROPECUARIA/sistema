@@ -3484,7 +3484,7 @@ document.addEventListener('input', e => { const el = e.target; if (!(el instance
   el.value = !dig ? '' : decMil(el) ? (Number(dig) / 10 ** d).toLocaleString('pt-BR', {minimumFractionDigits:d, maximumFractionDigits:d}) : (Number(dig) / 10 ** d).toFixed(d).replace('.', ','); }, true);
 /* colunas de valor em reais (título com "R$" ou "Valor") ficam em negrito em todas as tabelas */
 function negritoValores(){ document.querySelectorAll('table').forEach(t => { const hr = t.tHead?.rows?.[t.tHead.rows.length - 1]; if (!hr) return;
-  const sig = [...hr.cells].map(c => c.textContent).join('|') + '#' + (t.tBodies[0]?.rows.length || 0); if (t._nvSig === sig) return; t._nvSig = sig;
+  const sig = [...hr.cells].map(c => c.textContent).join('|') + '#' + (t.tBodies[0]?.rows.length || 0) + '#' + (t.tBodies[0]?.rows[0]?.cells[0]?.style.fontWeight || '') + (t.tBodies[0]?.rows[0]?.textContent || '').slice(0, 60); if (t._nvSig === sig && t.tBodies[0]?.querySelector('td[style*="font-weight"]')) return; t._nvSig = sig;
   const cols = []; [...hr.cells].forEach((c, i) => { const x = c.textContent.replace(/[⇅↑↓▲▼⇵]/g, '').trim(); if (/R\$|^valor/i.test(x) && !/%/.test(x)) cols.push(i); }); if (!cols.length) return;
   [...t.tBodies].forEach(b => [...b.rows].forEach(r => { if (r.cells.length !== hr.cells.length) return; cols.forEach(i => { const c = r.cells[i]; if (c && !c.querySelector('input,select,button')) c.style.fontWeight = '700'; }); })); }); }
 new MutationObserver(() => { clearTimeout(window._nvT); window._nvT = setTimeout(negritoValores, 150); }).observe(document.documentElement, {childList:true, subtree:true});
