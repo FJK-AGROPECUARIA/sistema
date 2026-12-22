@@ -268,8 +268,12 @@ async function confereNotas(ids: string[], horas: number, pausa = 0) {
 async function completa(e: any) {
   const { data: ps0 } = await adm.from("notas_fiscais").select("id,chave,manifestacao_data,destinatario_doc,destinatario_nome").eq("fazenda_id", e.fazenda_id).eq("completa", false).eq("manifestacao", "Ciência").or(`manifestacao_data.is.null,manifestacao_data.lt.${new Date(Date.now() - 3600e3).toISOString()}`).neq("status", "Cancelada").order("data_emissao", { ascending: false }).limit(200);
   const ps = (ps0 || []).filter(p => doDele(e, p)).slice(0, 10);
-  if (!ps.length) return 0; const C = await certDo(e.id); let n = 0;
-  for (const p of ps) { const R = await consulta(e, C, `<consChNFe><chNFe>${p.chave}</chNFe></consChNFe>`); for (const x of R.docs) if (/^procNFe/.test(x.schema)) { await grava(e, x.xml, x.schema, x.nsu); n++; } }
+  if (!ps.length) return 0; const C = await certDo(e.id); let n = 0; const det: string[] = [];
+  for (const p of ps) { const R = await consulta(e, C, `<consChNFe><chNFe>${p.chave}</chNFe></consChNFe>`); let ok = false;
+    for (const x of R.docs) if (/^procNFe/.test(x.schema)) { await grava(e, x.xml, x.schema, x.nsu); n++; ok = true; }
+    if (!ok) det.push(`${String(p.chave).slice(25, 34)}: ${R.cStat} ${R.motivo}${R.docs.length ? " (" + R.docs.map((d: any) => d.schema).join(",") + ")" : ""}`); }
+  // quando a SEFAZ não devolve o XML completo, guarda o motivo para aparecer nos certificados
+  if (det.length) await adm.from("nfe_dist").update({ ultimo_erro: "XML completo ainda não liberado: " + det.join("; ").slice(0, 400) }).eq("emissor_id", e.id);
   return n;
 }
 
