@@ -264,9 +264,9 @@ async function confereNotas(ids: string[], horas: number, pausa = 0) {
   return out;
 }
 
-// notas com ciência há mais de 1 h e ainda sem XML: pede pela chave
+// notas com ciência e ainda sem XML: pede pela chave na rodada seguinte (manifestacao_data é só a data, sem hora)
 async function completa(e: any) {
-  const { data: ps0 } = await adm.from("notas_fiscais").select("id,chave,manifestacao_data,destinatario_doc,destinatario_nome").eq("fazenda_id", e.fazenda_id).eq("completa", false).eq("manifestacao", "Ciência").or(`manifestacao_data.is.null,manifestacao_data.lt.${new Date(Date.now() - 3600e3).toISOString()}`).neq("status", "Cancelada").order("data_emissao", { ascending: false }).limit(200);
+  const { data: ps0 } = await adm.from("notas_fiscais").select("id,chave,manifestacao_data,destinatario_doc,destinatario_nome").eq("fazenda_id", e.fazenda_id).eq("completa", false).eq("manifestacao", "Ciência").or(`manifestacao_data.is.null,manifestacao_data.lte.${new Date().toISOString().slice(0, 10)}`).neq("status", "Cancelada").order("data_emissao", { ascending: false }).limit(200);
   const ps = (ps0 || []).filter(p => doDele(e, p)).slice(0, 10);
   if (!ps.length) return 0; const C = await certDo(e.id); let n = 0; const det: string[] = [];
   for (const p of ps) { const R = await consulta(e, C, `<consChNFe><chNFe>${p.chave}</chNFe></consChNFe>`); let ok = false;
