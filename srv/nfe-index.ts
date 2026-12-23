@@ -320,7 +320,11 @@ Deno.serve(async (req) => {
         for (const d of R.docs) await grava(e, d.xml, d.schema, d.nsu);
         const { data: n } = await adm.from("notas_fiscais").select("id,numero,emitente_nome,completa,manifestacao").eq("fazenda_id", e.fazenda_id).eq("chave", ch).maybeSingle();
         if (n && !n.completa && e.ciencia_auto && n.manifestacao === "Sem manifestação") { try { const r = await ciencia(ch, so(e.cpf_cnpj), await certDo(e.id)); if (r.ok) await adm.from("notas_fiscais").update({ manifestacao: "Ciência", manifestacao_data: new Date().toISOString() }).eq("id", n.id); } catch (_) { /* */ } }
-        return resp({ ok: true, achou: true, titular: e.nome, numero: n?.numero, emitente: n?.emitente_nome, completa: !!n?.completa });
+        // logo depois da ciência a SEFAZ costuma liberar o XML completo: tenta buscar na hora (2 vezes, com intervalo), sem esperar a próxima captura
+        let completa = !!n?.completa;
+        if (n && !completa) for (let t = 0; t < 2 && !completa; t++) { await new Promise(r => setTimeout(r, 4000));
+          try { const R2 = await consulta(e, await certDo(e.id), `<consChNFe><chNFe>${ch}</chNFe></consChNFe>`); for (const d of R2.docs) if (/^procNFe/.test(d.schema)) { await grava(e, d.xml, d.schema, d.nsu); completa = true; } } catch (_) { break; } }
+        return resp({ ok: true, achou: true, titular: e.nome, numero: n?.numero, emitente: n?.emitente_nome, completa });
       }
       return resp({ ok: true, achou: false, tentativas: tent });
     }
