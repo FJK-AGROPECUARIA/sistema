@@ -238,7 +238,7 @@ async function confereNotas(ids: string[], horas: number, pausa = 0) {
   const { data: es } = await adm.from("emissores_fiscais").select("*").eq("ativo", true).not("cert_enviado_em", "is", null);
   const certs: Record<string, any> = {}; let parar = "";
   for (let k = 0; k < ids.length; k += 100) {
-    const { data: ns } = await adm.from("notas_fiscais").select("id,fazenda_id,chave,numero,emitente_nome,valor_total,status,situacao_sefaz,destinatario_doc,destinatario_nome,dados").in("id", ids.slice(k, k + 100));
+    const { data: ns } = await adm.from("notas_fiscais").select("id,fazenda_id,chave,numero,emitente_nome,emitente_doc,valor_total,status,situacao_sefaz,destinatario_doc,destinatario_nome,dados,lancamento_id,lancamentos_ids").in("id", ids.slice(k, k + 100));
     for (const n of ns || []) {
       if (parar) { out.push({ id: n.id, erro: parar }); continue; }
       const ult = n.dados?.sit_em ? new Date(n.dados.sit_em).getTime() : 0;
@@ -250,9 +250,18 @@ async function confereNotas(ids: string[], horas: number, pausa = 0) {
         if (r.cStat === "656") { parar = "SEFAZ pediu para aguardar (consumo indevido); o restante fica para a próxima conferência"; out.push({ id: n.id, erro: parar }); continue; }
         const up: any = { dados: { ...(n.dados || {}), sit_em: new Date().toISOString(), sit: r.sit || null } };
         if (r.sit === "Cancelada" || r.sit === "Denegada") { up.situacao_sefaz = r.sit; up.status = r.sit; if (r.canc) { up.cancelamento_data = r.canc.data; up.cancelamento_just = r.canc.just || null; }
-          if (n.status === "Internalizada") { const pd: any = { fazenda_id: n.fazenda_id, tipo: "Geral", data: new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10),
-              titulo: `NF ${n.numero} – ${n.emitente_nome} ${r.sit.toLowerCase()} na SEFAZ com lançamento no financeiro`, descricao: `A nota (valor R$ ${Number(n.valor_total || 0).toFixed(2).replace(".", ",")}) foi ${r.sit.toLowerCase()} pelo emitente. Confira e, se for o caso, exclua o lançamento no Financeiro.` };
-            let pe = await adm.from("pendencias").insert({ ...pd, dados: { nota_id: n.id, chave: ch } }).select("id"); if (pe.error) pe = await adm.from("pendencias").insert(pd).select("id");
+          if (n.status === "Internalizada") {
+            /* só diz "com lançamento" se existir de fato um lançamento ligado à nota (ou com o mesmo nº de documento) no sistema */
+            const lids = [n.lancamento_id, ...(n.lancamentos_ids || [])].filter(Boolean); let lanc: any[] = [];
+            if (lids.length) lanc = (await adm.from("lancamentos_financeiros").select("id,pessoa,documento,valor,vencimento,status").in("id", lids)).data || [];
+            if (!lanc.length && n.numero) lanc = (await adm.from("lancamentos_financeiros").select("id,pessoa,documento,valor,vencimento,status").eq("documento", String(Number(n.numero) || n.numero)).limit(20)).data || [];
+            if (lanc.length > 1 && n.emitente_nome) { const pn = String(n.emitente_nome).toUpperCase().slice(0, 10); const f = lanc.filter((l: any) => String(l.pessoa || "").toUpperCase().startsWith(pn)); if (f.length) lanc = f; }
+            const vl = `R$ ${Number(n.valor_total || 0).toFixed(2).replace(".", ",")}`, sit = r.sit.toLowerCase();
+            const pd: any = { fazenda_id: n.fazenda_id, tipo: "Geral", data: new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10),
+              titulo: lanc.length ? `NF ${n.numero} – ${n.emitente_nome} ${sit} na SEFAZ com lançamento no financeiro` : `NF ${n.numero} – ${n.emitente_nome} ${sit} na SEFAZ`,
+              descricao: lanc.length ? `A nota (valor ${vl}) foi ${sit} pelo emitente e tem ${lanc.length === 1 ? "um lançamento" : lanc.length + " lançamentos"} no Financeiro (documento ${lanc[0].documento || "sem número"}). Confira e, se for o caso, exclua o lançamento.`
+                : `A nota (valor ${vl}) foi ${sit} pelo emitente. Ela constava como internalizada, mas não há lançamento ligado a ela no Financeiro do sistema. Confira com o fornecedor; se estiver tudo certo, marque como resolvida.` };
+            let pe = await adm.from("pendencias").insert({ ...pd, dados: { nota_id: n.id, chave: ch, lancamentos: lanc.map((l: any) => l.id) } }).select("id"); if (pe.error) pe = await adm.from("pendencias").insert(pd).select("id");
             if (pe.error) console.error("pendência da NF " + n.numero + ": " + pe.error.message); } }
         else if (r.sit === "Autorizada" && n.situacao_sefaz !== "Autorizada") up.situacao_sefaz = "Autorizada";
         await adm.from("notas_fiscais").update(up).eq("id", n.id);
