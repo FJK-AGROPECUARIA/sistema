@@ -250,7 +250,7 @@ async function confereNotas(ids: string[], horas: number, pausa = 0) {
         if (r.cStat === "656") { parar = "SEFAZ pediu para aguardar (consumo indevido); o restante fica para a próxima conferência"; out.push({ id: n.id, erro: parar }); continue; }
         const up: any = { dados: { ...(n.dados || {}), sit_em: new Date().toISOString(), sit: r.sit || null } };
         if (r.sit === "Cancelada" || r.sit === "Denegada") { up.situacao_sefaz = r.sit; up.status = r.sit; if (r.canc) { up.cancelamento_data = r.canc.data; up.cancelamento_just = r.canc.just || null; }
-          if (n.status === "Internalizada") {
+          if (n.status === "Lançada" || n.status === "Internalizada") {
             /* só diz "com lançamento" se existir de fato um lançamento ligado à nota (ou com o mesmo nº de documento) no sistema */
             const lids = [n.lancamento_id, ...(n.lancamentos_ids || [])].filter(Boolean); let lanc: any[] = [];
             if (lids.length) lanc = (await adm.from("lancamentos_financeiros").select("id,pessoa,documento,valor,vencimento,status").in("id", lids)).data || [];
@@ -260,7 +260,7 @@ async function confereNotas(ids: string[], horas: number, pausa = 0) {
             const pd: any = { fazenda_id: n.fazenda_id, tipo: "Geral", data: new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10),
               titulo: lanc.length ? `NF ${n.numero} – ${n.emitente_nome} ${sit} na SEFAZ com lançamento no financeiro` : `NF ${n.numero} – ${n.emitente_nome} ${sit} na SEFAZ`,
               descricao: lanc.length ? `A nota (valor ${vl}) foi ${sit} pelo emitente e tem ${lanc.length === 1 ? "um lançamento" : lanc.length + " lançamentos"} no Financeiro (documento ${lanc[0].documento || "sem número"}). Confira e, se for o caso, exclua o lançamento.`
-                : `A nota (valor ${vl}) foi ${sit} pelo emitente. Ela constava como internalizada, mas não há lançamento ligado a ela no Financeiro do sistema. Confira com o fornecedor; se estiver tudo certo, marque como resolvida.` };
+                : `A nota (valor ${vl}) foi ${sit} pelo emitente. Ela constava como lançada, mas não há lançamento ligado a ela no Financeiro do sistema. Confira com o fornecedor; se estiver tudo certo, marque como resolvida.` };
             let pe = await adm.from("pendencias").insert({ ...pd, dados: { nota_id: n.id, chave: ch, lancamentos: lanc.map((l: any) => l.id) } }).select("id"); if (pe.error) pe = await adm.from("pendencias").insert(pd).select("id");
             if (pe.error) console.error("pendência da NF " + n.numero + ": " + pe.error.message); } }
         else if (r.sit === "Autorizada" && n.situacao_sefaz !== "Autorizada") up.situacao_sefaz = "Autorizada";
