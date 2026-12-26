@@ -5,13 +5,17 @@
 create table if not exists public.pisc_envio_cfg (
   id int primary key default 1 check (id = 1),
   ativo boolean not null default false,
-  inicio date not null default '2026-12-01',              -- só despesas com emissão a partir desta data
+  inicio date not null default '2000-01-01',              -- aparecem na lista as despesas com emissão a partir desta data (todas)
   centro text not null default 'PISCICULTURA',            -- centros de custo cujo nome contém este texto
   url text not null default 'https://ktmrivvqglueivjpqpdq.supabase.co/functions/v1/receber-despesas-fjk',
   token text not null default replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''), -- só para o agendamento interno
   situacao_ate timestamptz, ultima_em timestamptz, ultimo_erro text, atualizado_por text, atualizado_em timestamptz default now()
 );
 insert into public.pisc_envio_cfg (id) values (1) on conflict do nothing;
+-- o automático só leva o que for lançado depois de ligado; o que já existia é enviado à mão pela tela
+alter table public.pisc_envio_cfg add column if not exists ligado_em timestamptz;
+alter table public.pisc_envio_cfg alter column inicio set default '2000-01-01';
+update public.pisc_envio_cfg set inicio = '2000-01-01', ligado_em = case when ativo then coalesce(ligado_em, now()) else ligado_em end where id = 1;
 
 create table if not exists public.pisc_envios (
   id text primary key,                                    -- chave da operação (grupo do lançamento)
@@ -74,7 +78,12 @@ begin
   create temp table if not exists _pisc_at (id text primary key, dados jsonb, h text) on commit drop;
   truncate _pisc_at;
   insert into _pisc_at select a.id, a.dados, md5(a.dados::text) from pisc_atuais() a;
-  insert into pisc_envios (id, dados, hash) select id, dados, h from _pisc_at on conflict (id) do nothing;
+  -- conta antiga que mudou de chave ao ser editada continua sendo a mesma: não vira lançamento novo para o automático; se já tinha ido, vai de novo no lugar dela
+  insert into pisc_envios (id, dados, hash, criado_em, liberado)
+    select a.id, a.dados, a.h, coalesce(v.em, now()), coalesce(v.foi, false) from _pisc_at a left join lateral (
+      select min(o.criado_em) em, bool_or(o.hash_enviado is not null) foi from pisc_envios o where not o.excluido and not exists (select 1 from _pisc_at z where z.id = o.id)
+        and o.dados->>'fornecedor' = a.dados->>'fornecedor' and (o.dados->>'valor_nota' = a.dados->>'valor_nota' or (coalesce(o.dados->>'documento','') <> '' and o.dados->>'documento' = a.dados->>'documento'))) v on true
+    on conflict (id) do nothing;
   -- igual à rodada anterior: conferida. mudou: guarda e espera a próxima
   update pisc_envios e set visto_hash = e.hash from _pisc_at a where a.id = e.id and not e.excluido and a.h = e.hash and e.visto_hash is distinct from e.hash and e.atualizado_em < now();
   update pisc_envios e set dados = a.dados, hash = a.h, excluido = false, visto_hash = null, tentativas = 0, erro = null, atualizado_em = now()
@@ -89,8 +98,8 @@ end $$;
 
 -- o que está na vez de enviar. p_so_liberado: envio automático desligado, só as escolhidas na tela (e as que já foram, para manter igual)
 create or replace function public.pisc_fila(p_limite int default 200) returns jsonb language sql stable security definer set search_path to 'public' as $$
-  with cfg as (select ativo from pisc_envio_cfg where id = 1),
-  f as (select e.* from pisc_envios e, cfg where e.visto_hash = e.hash and e.hash_enviado is distinct from e.hash and (e.excluido or coalesce(e.dados->>'sem_rateio','') <> 'true') and (cfg.ativo or e.liberado or e.hash_enviado is not null)
+  with cfg as (select ativo, ligado_em from pisc_envio_cfg where id = 1),
+  f as (select e.* from pisc_envios e, cfg where e.visto_hash = e.hash and e.hash_enviado is distinct from e.hash and (e.excluido or coalesce(e.dados->>'sem_rateio','') <> 'true') and ((cfg.ativo and e.criado_em >= cfg.ligado_em) or e.liberado or e.hash_enviado is not null)
         and (e.tentativas = 0 or e.atualizado_em < now() - make_interval(mins => least(60, power(2, least(e.tentativas,6))::int)))
         order by e.excluido, e.criado_em, e.id limit p_limite)
   select coalesce(jsonb_agg(jsonb_build_object('hash', f.hash, 'item', case when f.excluido then jsonb_build_object('id', f.id, 'excluido', true)
@@ -123,7 +132,7 @@ create or replace function public.pisc_tela() returns jsonb language plpgsql sec
 begin
   if not coalesce(public.eh_admin_acesso(), false) then raise exception 'Somente o administrador acessa os envios da Piscicultura'; end if;
   perform pisc_apurar();
-  return (select jsonb_build_object('ativo', c.ativo, 'inicio', c.inicio, 'ultima_em', c.ultima_em, 'ultimo_erro', c.ultimo_erro,
+  return (select jsonb_build_object('ativo', c.ativo, 'inicio', c.inicio, 'ligado_em', c.ligado_em, 'ultima_em', c.ultima_em, 'ultimo_erro', c.ultimo_erro,
     'linhas', (select coalesce(jsonb_agg(jsonb_build_object('id', e.id, 'dados', e.dados, 'excluido', e.excluido, 'enviada', e.hash_enviado is not null, 'em_dia', e.hash_enviado is not distinct from e.hash,
       'liberado', e.liberado, 'situacao', e.situacao, 'motivo', e.motivo, 'alteracao', e.alteracao, 'decidido_por', e.decidido_por, 'decidido_em', e.decidido_em, 'erro', e.erro, 'enviado_em', e.enviado_em)), '[]'::jsonb) from pisc_envios e))
     from pisc_envio_cfg c where c.id = 1);
@@ -131,7 +140,8 @@ end $$;
 create or replace function public.pisc_ligar(p_ativo boolean) returns void language plpgsql security definer set search_path to 'public' as $$
 begin
   if not coalesce(public.eh_admin_acesso(), false) then raise exception 'Somente o administrador liga ou desliga o envio'; end if;
-  update pisc_envio_cfg set ativo = p_ativo, atualizado_por = auth.uid()::text, atualizado_em = now() where id = 1;
+  perform pisc_apurar(); -- tudo o que já existe fica registrado antes: só o que vier depois vai sozinho
+  update pisc_envio_cfg set ativo = p_ativo, ligado_em = case when p_ativo and not ativo then clock_timestamp() else ligado_em end, atualizado_por = auth.uid()::text, atualizado_em = now() where id = 1;
 end $$;
 create or replace function public.pisc_liberar(p_ids text[]) returns int language plpgsql security definer set search_path to 'public' as $$
 declare n int;
