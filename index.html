@@ -9818,7 +9818,7 @@ async function telaCurral(){
     let junto = true; try { junto = localStorage.getItem('fjk_finModo') !== 'sep'; } catch(e) {} let conferiu = false;
     if (junto) { // tela única: lotes, faltantes e brincos novos numa tela só, com resumo
       if (!S.trocaOk && !S.planoFin && (S.lotes || []).length && !await telaBrincoPerdido()) return; // brinco perdido: liga o brincado novo ao animal que faltou (também na tela única)
-      if (S.planoFin && S.finIni) { if (!S.planoFin.feito) { const er = await executaPlano(S.planoFin, t => aviso(t, true)); if (er.length) { avisoTira(); alertaLista('Alguns lançamentos da conferência não foram feitos. O manejo continua aberto: toque em Finalizar de novo para completar (o que já foi feito não se repete).', er); return; } } conferiu = true; }
+      if (S.planoFin && S.finIni) { if (!S.planoFin.feito) { const er = await executaPlano(S.planoFin, t => aviso(t, true)); if (er.length) { avisoTira(); const x = await dlgSis('Alguns lançamentos da conferência não foram feitos:\n\n' + er.slice(0, 12).join('\n') + (er.length > 12 ? '\n…' : '') + '\n\nO manejo continua aberto. Ao tentar de novo, o que já foi feito não se repete.', [{t:'Fechar', c:'perigo', v:false}, {t:'Tentar de novo', v:true}]); if (x) return finalizar(); return; } } conferiu = true; }
       else if ((S.lotes || []).length) { const rf = await telaFaltantes(true, true); if (rf === 'troca') return finalizar(); if (!rf) return; conferiu = rf === 'ok'; }
       if (!(S.lotes || []).length && !tem('Apartação')) { /* sem lote e sem apartação: o animal cadastrado precisa de uma área para entrar no rebanho */
         if (!await pedeAreaEnt(true)) return; }
