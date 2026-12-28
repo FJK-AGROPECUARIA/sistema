@@ -4792,13 +4792,13 @@ async function brincosDoLote(a, ls, idx, atualizar){
   const temMapa = s => { for (let e = s.parentElement, k = 0; e && k < 4; e = e.parentElement, k++) { if (e.querySelector(':scope > .btMapa') || e.nextElementSibling?.classList?.contains('btMapa') || e.previousElementSibling?.classList?.contains('btMapa')) return true; } return false; }; // o campo já tem botão de mapa próprio
   const ehArea = s => { if (s.dataset.mp || (s.multiple && !s._mc) || s.closest('.selMapa,#tecNum') || temMapa(s)) return false;
     const A = areasConh(); if (!A.length) return false; const ids = new Set(A.flatMap(x => [x.id, String(x.codigo || '').trim()]));
-    const op = [...s.options].filter(o => o.value && o.value !== '__sem'); return op.length >= 2 && op.filter(o => ids.has(o.value)).length >= op.length * 0.6; };
+    const op = [...s.options].filter(o => o.value && o.value !== '__sem'); return op.length >= 2 && op.filter(o => ids.has(o.value) || ids.has(o.value.split('|')[0])).length >= op.length * 0.6; }; /* também lista de lotes (área|categoria) */
   const poe = s => { s.dataset.mp = 1; const w = document.createElement('div'); w.className = 'selMapa';
     w.style.flex = s.style.flex; w.style.width = s.style.width; w.style.minWidth = '0'; s.style.flex = '1 1 auto'; s.style.width = ''; s.style.minWidth = '0';
     const alvo = s.parentElement?.classList.contains('cb') ? s.parentElement : s, mcEl = s._mc && s.previousElementSibling?.querySelector?.('.mcBox') ? s.previousElementSibling : null;
     (mcEl || alvo).parentNode.insertBefore(w, mcEl || alvo); if (mcEl) { mcEl.style.flex = '1 1 auto'; w.appendChild(mcEl); } w.appendChild(alvo);
     const b = document.createElement('button'); b.type = 'button'; b.className = 'btMapa'; b.title = 'Escolher a área no mapa'; b.textContent = '🗺️'; w.appendChild(b);
-    b.onclick = e => { e.preventDefault(); escolherAreaNoMapa(ar => { const v = [ar.id, ar.codigo].find(x => x && [...s.options].some(o => o.value === String(x)));
+    b.onclick = e => { e.preventDefault(); escolherAreaNoMapa(ar => { const v = [ar.id, ar.codigo].find(x => x && [...s.options].some(o => o.value === String(x))) ?? ([...s.options].find(o => o.value && o.value.split('|')[0] === String(ar.id)) || {}).value; /* lote: o primeiro lote da área tocada */
       if (v == null) return avisoModal('Essa área não está disponível neste campo.'); if (s._mc?.definir) { s._mc.definir([String(v)]); s.dispatchEvent(new Event('change', {bubbles:true})); return; } s.value = v; s.dispatchEvent(new Event('change', {bubbles:true})); s.dispatchEvent(new Event('input', {bubbles:true})); }); }; };
   let tm = null; new MutationObserver(() => { clearTimeout(tm); tm = setTimeout(() => document.querySelectorAll('select:not([data-mp])').forEach(s => { if (ehArea(s)) poe(s); }), 120); }).observe(document.documentElement, {childList:true, subtree:true});
 })();
