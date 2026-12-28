@@ -10572,7 +10572,7 @@ async function vendaCurrais(o){
   const kL = l => l.area_id + '|' + (l.categoria_id || ''), noMan = l => LK.some(x => x[0] === l.area_id && (x[1] || '') === (l.categoria_id || ''));
   LT.sort((a, b) => (noMan(b) - noMan(a)) || nomeLoteV(a).localeCompare(nomeLoteV(b)));
   const loteDe = f => LK.find(x => x[1] && x[1] === f.categoria_id) || (LK.length === 1 ? LK[0] : null);
-  const G = o.grupos.map(g => { const tp = o.tipo; const sa = g.l.filter(f => !f.area_id), su = sa.length ? loteDe(sa[0]) : null; return {...g, sa:sa.length, lo:su ? su.join('|') : '', tipo:tp, cli:o.cli || pes.find(p => p.toUpperCase().includes(String(g.n || '').toUpperCase().trim()) && String(g.n || '').trim().length > 2) || '', gta:o.gta || '', modo:modosDe(tp)[0], preco:'', cc:ccPad, pl:plPad(g.l)}; });
+  const G = o.grupos.map(g => { const tp = o.tipo; const sa = g.l.filter(f => !f.area_id && !f.acOk) /* sem área vendido sem baixar do estoque (escolhido antes) não pergunta o lote */, su = sa.length ? loteDe(sa[0]) : null; return {...g, sa:sa.length, lo:su ? su.join('|') : '', tipo:tp, cli:o.cli || pes.find(p => p.toUpperCase().includes(String(g.n || '').toUpperCase().trim()) && String(g.n || '').trim().length > 2) || '', gta:o.gta || '', modo:modosDe(tp)[0], preco:'', cc:ccPad, pl:plPad(g.l)}; });
   const opt = (arr, v, vazio) => `${vazio !== undefined ? `<option value="">${vazio}</option>` : ''}${arr.map(x => `<option value="${esc(x)}" ${x === v ? 'selected' : ''}>${esc(x)}</option>`).join('')}`;
   return new Promise(res => {
     const m = document.createElement('div'); m.className = 'modal';
@@ -10581,7 +10581,7 @@ async function vendaCurrais(o){
       for (const [i, g] of G.entries()) { const tp = g.tipo === 'Abate' ? 'Abate' : 'Venda';
         const D = {data:o.data, contraparte:g.cli, gta:g.gta, doc:'', fd:'', ad:'', area_c:'', cat_c:'', sexo_c:'', raca_c:'', modo:g.modo, preco:g.preco, carc:'', funr:'', outros:'', gerar:true, pl_r:g.pl, pl_d:'', cc:'', cc_r:g.cc,
           obs:'',
-          itens:g.l.map(f => { const lo = !f.area_id && g.lo ? g.lo.split('|') : null; return {k:'a', animal_id:f.id, brinco:f.brinco, peso_vivo:f.peso ? String(f.peso).replace('.', ',') : '', data_peso:f.peso ? o.data : '', area_id:f.area_id || (lo && lo[0] !== '#nenhum' ? lo[0] : ''), categoria_id:lo && lo[0] !== '#nenhum' ? (lo[1] || f.categoria_id) : f.categoria_id, ...(lo && lo[0] === '#nenhum' ? {semLote:true} : {}), ant:f.ant}; })};
+          itens:g.l.map(f => { const lo = !f.area_id && (f.acOk ? '#nenhum' : g.lo) ? (f.acOk ? '#nenhum' : g.lo).split('|') : null; return {k:'a', animal_id:f.id, brinco:f.brinco, peso_vivo:f.peso ? String(f.peso).replace('.', ',') : '', data_peso:f.peso ? o.data : '', area_id:f.area_id || (lo && lo[0] !== '#nenhum' ? lo[0] : ''), categoria_id:lo && lo[0] !== '#nenhum' ? (lo[1] || f.categoria_id) : f.categoria_id, ...(lo && lo[0] === '#nenhum' ? {semLote:true} : {}), ant:f.ant}; })};
         D.obs = D._obsAuto = obsVenda(D, o.nome, B.cats);
         const P = {id:(crypto.randomUUID ? crypto.randomUUID() : Date.now() + '_' + i), tipo:tp, criado:new Date().toISOString(), manejo:o.nome || '', curral:g.n, D};
         try { await VPEND.gravar(o.fid, P); ok++; } catch(e) { er.push(g.n + ': ' + (e?.message || e)); try { const k = `fjk_negp_${o.fid}_${P.id}`; localStorage.setItem(k, JSON.stringify(D)); } catch(e2) {} } }
