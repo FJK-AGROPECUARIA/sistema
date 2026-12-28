@@ -9990,7 +9990,7 @@ async function telaCurral(){
     if (!S.pendSaB) { const sp = S.planoFin?.semA || {}, ip = S.planoFin?.intr || {};
       const lS = S.animais.filter(f => f.id && f.semArea && (f.brinco in sp ? String(sp[f.brinco]).startsWith('B:') : f.saEsc === 'B'));
       const lI = S.animais.filter(f => f.id && f.intruso && !f.semArea && (f.brinco in ip ? String(ip[f.brinco]).startsWith('B:') : f.intrEsc === 'B' || f.cabOp === 'brinco'));
- const lF = (S.planoFin?.mov || []).filter(x => x.so && x.a?.id).map(x => ({id:x.a.id, brinco:x.a.brinco, para:B.areaPor?.[x.area] || ''}));
+ const lF = (S.planoFin?.mov || []).filter(x => x.so && x.a?.id).map(x => ({id:x.a.id, brinco:x.a.brinco, para:(() => { try { return B.areaPor[x.area] || ''; } catch(e) { return ''; } })()}));
       const xp = S.planoFin?.ext, lN = S.animais.filter(f => f.novo && f.brincoSo && f.id && (xp ? String(xp[f.brinco] || '').startsWith('L:') : true));
       const lB = [...lS, ...lI, ...lN, ...lF];
       if (lB.length && navigator.onLine) { const r = await sb.from('pendencias').insert({fazenda_id:fid, tipo:'Geral', data:S.data, quantidade:lB.length, dados:{brz:lB.map(f => ({id:f.id, brinco:f.brinco})), manejo:S.nome, hist:[]},
