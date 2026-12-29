@@ -1,7 +1,7 @@
 // FJK Sistema – funciona sem internet
 // - o próprio app (página, ícones, bibliotecas) fica guardado no aparelho
 // - toda consulta de dados (GET no banco) guarda a última resposta; sem sinal, usa a guardada
-const VERSAO_SW = 'fjk-sw-4'; // v4: internet lenta abre com a cópia guardada (antes ficava a tela em branco esperando) // v3: a página fica guardada numa cópia só (antes cada conferência de versão guardava uma cópia nova)
+const VERSAO_SW = 'fjk-sw-5'; // v4: internet lenta abre com a cópia guardada (antes ficava a tela em branco esperando) // v3: a página fica guardada numa cópia só (antes cada conferência de versão guardava uma cópia nova)
 const DADOS = 'fjk-sw-1-dados'; // cache dos dados do banco: mantido entre versões
 const APP = ['./', './index.html', './manifest.json', './fjk-192.png', './fjk-512.png', './apple-touch-icon.png',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css', 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js', 'https://unpkg.com/leaflet-rotate@0.2.8/dist/leaflet-rotate-src.js',
@@ -11,7 +11,7 @@ self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSAO_SW + '-app').then(c => Promise.all(APP.map(u => c.add(new Request(u, {cache:'reload'})).catch(() => {})))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => !k.startsWith(VERSAO_SW) && k !== DADOS).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('fjk-sw-') && !k.startsWith(VERSAO_SW) && k !== DADOS) /* só as cópias antigas deste app: não apaga as de outros apps nem a do Localizar sem internet */.map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
 // rede primeiro; se a internet estiver ruim (resposta inteira não chega no tempo) ou sem sinal, devolve a última cópia guardada
