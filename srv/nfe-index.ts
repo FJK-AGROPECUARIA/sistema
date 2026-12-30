@@ -187,19 +187,19 @@ async function capturaEmissor(e: any, forcar = false) {
   if (!forcar && d0?.proxima && new Date(d0.proxima) > new Date()) { let ci: any = { cienc: 0, errC: "" }; try { ci = await cienciaEmissor(e, await certDo(e.id)); } catch (x) { ci.errC = String((x as Error).message || x); }
     if (ci.errC || ci.cienc) await adm.from("nfe_dist").update({ ultimo_erro: ci.errC || null }).eq("emissor_id", e.id);
     return { emissor: e.nome, pulou: "aguardando o intervalo da SEFAZ", proxima: d0.proxima, ciencia: ci.cienc, erroCiencia: ci.errC || undefined }; }
-  const C = await certDo(e.id); let novas = 0, voltas = 0; const tipos: Record<string, number> = {}; let ult = D.ult_nsu || "000000000000000", st = "", mot = "", max = D.max_nsu || "", espera = 60;
+  const C = await certDo(e.id); let novas = 0, voltas = 0; const tipos: Record<string, number> = {}; let ult = D.ult_nsu || "000000000000000", st = "", mot = "", max = D.max_nsu || "", espera = 55; /* o agendamento roda de hora em hora (:07): 55 min garante a próxima rodada sem pular uma hora */
   try {
     while (voltas++ < 20) {
       const R = await consulta(e, C, `<distNSU><ultNSU>${ult}</ultNSU></distNSU>`); st = R.cStat; mot = R.motivo;
       if (R.cStat === "138") { for (const x of R.docs) { const k = x.schema.split("_")[0]; tipos[k] = (tipos[k] || 0) + 1; novas += await grava(e, x.xml, x.schema, x.nsu); } ult = R.ult || ult; max = R.max || max; if (!R.max || ult >= R.max) break; continue; }
       if (R.cStat === "137") { ult = R.ult || ult; max = R.max || max; break; }
-      if (R.ult && R.ult > ult) ult = R.ult; if (R.max) max = R.max; espera = 61; break; // 656 consumo indevido ou outro: espera 1 h
+      if (R.ult && R.ult > ult) ult = R.ult; if (R.max) max = R.max; espera = 55; break; // 656 consumo indevido ou outro: espera 1 h
     }
     const { cienc, errC } = await cienciaEmissor(e, C);
     await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + espera * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_status: `${st} ${mot}`.trim(), ultimo_erro: errC || null, notas_novas: novas });
     return { emissor: e.nome, cStat: st, motivo: mot, novas, ciencia: cienc, erroCiencia: errC || undefined, ult, max, lidos: tipos };
   } catch (err) {
-    await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + 61 * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_erro: String((err as Error).message || err).slice(0, 500) });
+    await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + 55 * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_erro: String((err as Error).message || err).slice(0, 500) });
     return { emissor: e.nome, erro: String((err as Error).message || err) };
   }
 }
@@ -275,7 +275,7 @@ async function confereNotas(ids: string[], horas: number, pausa = 0) {
 
 // notas com ciência e ainda sem XML: pede pela chave na rodada seguinte (manifestacao_data é só a data, sem hora)
 async function completa(e: any) {
-  const { data: ps0 } = await adm.from("notas_fiscais").select("id,chave,manifestacao_data,destinatario_doc,destinatario_nome").eq("fazenda_id", e.fazenda_id).eq("completa", false).eq("manifestacao", "Ciência").or(`manifestacao_data.is.null,manifestacao_data.lte.${new Date().toISOString().slice(0, 10)}`).neq("status", "Cancelada").order("data_emissao", { ascending: false }).limit(200);
+  const { data: ps0 } = await adm.from("notas_fiscais").select("id,chave,manifestacao_data,destinatario_doc,destinatario_nome").eq("fazenda_id", e.fazenda_id).eq("completa", false).eq("manifestacao", "Ciência").or(`manifestacao_data.is.null,manifestacao_data.lte.${new Date().toISOString().slice(0, 10)}`).neq("status", "Cancelada").gte("data_emissao", new Date(Date.now() - 85 * 86400e3).toISOString()) /* a SEFAZ só entrega pela chave até 90 dias (632 fora de prazo); repetir nota velha toda hora travava a captura com 656 */.order("data_emissao", { ascending: false }).limit(200);
   const ps = (ps0 || []).filter(p => doDele(e, p)).slice(0, 10);
   if (!ps.length) return 0; const C = await certDo(e.id); let n = 0; const det: string[] = [];
   for (const p of ps) { const R = await consulta(e, C, `<consChNFe><chNFe>${p.chave}</chNFe></consChNFe>`); let ok = false;
@@ -316,7 +316,7 @@ Deno.serve(async (req) => {
       let q = adm.from("emissores_fiscais").select("*").eq("ativo", true).not("cert_enviado_em", "is", null);
       if (body.emissor_id) q = q.eq("id", body.emissor_id); else q = q.eq("captura_ativa", true);
       const { data: es } = await q; const out = [];
-      for (const e of es || []) { const r: any = await capturaEmissor(e, false); try { r.completadas = await completa(e); } catch (_) { /* */ } out.push(r); }
+      for (const e of es || []) { const r: any = await capturaEmissor(e, false); if (!r.pulou && /^13[78]$/.test(String(r.cStat || ""))) { try { r.completadas = await completa(e); } catch (_) { /* */ } } out.push(r); } /* pedido pela chave só na hora em que a distribuição respondeu normal (não na espera nem depois de 656) */
       return resp({ ok: true, resultado: out });
     }
     if (body.acao === "chave") { // busca uma nota pela chave de acesso, tentando o certificado de cada titular
