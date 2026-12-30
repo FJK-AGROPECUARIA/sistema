@@ -8559,14 +8559,15 @@ async function telaCurral(){
         // Verificar: descarta o peso e só aceita de novo quando a balança ficar estável (±1 kg) por 1,5 s, como o VERIFICA da balança
         if (pf._verif) { const ag = Date.now(); pf._vb = (pf._vb || []).filter(x => ag - x[0] <= 1500); pf._vb.push([ag, pv]);
           const ok = valido && ag - pf._verif >= 1500 && (BAL.media || pf._vb.every(x => Math.abs(x[1] - pv) <= Math.max(2, pv * 0.01)));
-          if (!ok) { pf.style.background = ''; pf._bip = false; const st = $('#a_pst'); if (st) { st.textContent = `🔎 verificando o peso… balança: ${fmtP(pv)} kg`; st.style.color = '#1565c0'; } return; }
+          if (!ok) { pf.style.background = '#f3a5a5'; pf.style.color = ''; pf._bip = false; const st = $('#a_pst'); if (st) { st.textContent = `🔎 verificando o peso… balança: ${fmtP(pv)} kg`; st.style.color = '#1565c0'; } return; }
           pf._verif = null; pf._vb = null; pf._trava = false; $('#a_usab')?.classList.remove('verif'); }
         const muda = !pf._trava || valido; if (valido) pf._trava = true;
         if (muda && pf.value !== fmtP(pv)) { pf._bal = true; pf.value = fmtP(pv); pf.dispatchEvent(new Event('input', {bubbles:true})); pf._bal = false; }
         const st = $('#a_pst'); if (st) { const guard = pf._trava && !muda;
           st.textContent = guard ? `⚖️ peso guardado · balança agora: ${fmtP(pv)} kg` : est ? (BAL.media ? '⚖️ média da balança (animal mexendo)' : '⚖️ peso da balança · estável') : '⚖️ peso da balança · aguardando estabilizar';
           st.style.color = guard || est ? '#2e7d32' : '#b26a00'; }
-        const azul = valido || (pf._trava && !muda); pf.style.background = azul ? '#d6ecff' : '';
+        const azul = valido || (pf._trava && !muda); /* balança: estável = verde mais escuro; instável = vermelho claro/médio */
+        pf.style.background = azul ? '#43a047' : '#f3a5a5'; pf.style.color = azul ? '#fff' : '';
         if (azul && !pf._bip) { pf._bip = true; pf._estT = Date.now(); BIPE(); } else if (!azul) { pf._bip = false; pf._estT = 0; } } }; // peso estável da balança: quadro azul claro
     // cada tela do manejo cuida só do seu próprio quadro: quando a tela é refeita, a antiga para de mexer no peso (antes ficavam duas brigando)
     const meuBal = $('#a_balv'), vivoAqui = () => !!meuBal && document.body.contains(meuBal);
@@ -8586,7 +8587,7 @@ async function telaCurral(){
       { const ph = $('#k_pih'), c0 = S.currais[esc1.curral]; if (ph) ph.textContent = c0 && nBR(c0.preco) > 0 ? `Em branco: vale o preço de ${c0.nome} (R$ ${fmtNum(nBR(c0.preco), 2)}${puTx(c0.pu)}).` : 'Em branco: vale o preço do curral.'; }
       if (inf) { const c = S.currais[esc1.curral]; inf.innerHTML = c ? curTag(c.nome, c.cor) + (c.regra === 'ultpeso' && ultP ? `<span style="font-size:12px;color:#455a64;margin-left:6px">pela última pesagem: ${fmtNum(ultP, 0)} kg</span>` : c.regra === 'diasgest' && dGest != null ? `<span style="font-size:12px;color:#455a64;margin-left:6px">${dGest} dias de gestação</span>` : '') : (Number(String(peso).replace(',', '.')) > 0 && S.currais.some(c => c.regra === 'peso') ? '<span style="color:#b26a00;font-weight:700;font-size:12px">Peso fora das faixas: escolha o curral</span>' : S.currais.some(c => c.regra === 'diasgest') && atual && dGest == null && !S.currais.some(c => c.regra === 'dgatual' || c.regra === 'dgult') ? '<span style="color:#b26a00;font-weight:700;font-size:12px">Sem prenhez registrada: escolha o curral</span>' : S.currais.some(c => c.regra === 'dgatual') && atual && !esc1.dg ? '<span style="color:#b26a00;font-weight:700;font-size:12px">Toque em Prenha ou Vazia para definir o curral</span>' : S.currais.some(c => c.regra === 'ultpeso') && atual ? `<span style="color:#b26a00;font-weight:700;font-size:12px">${ultP ? 'Última pesagem fora das faixas' : 'Animal sem pesagem anterior'}: escolha o curral</span>` : ''); } };
     const ligaPeso = (pf, sexoF) => { if (!pf) return;
-      pf.addEventListener('input', () => { if (!pf._bal) { pesoAuto = false; pf.style.background = ''; const st = $('#a_pst'); if (st) { st.textContent = '✍️ peso digitado'; st.style.color = '#455a64'; } } autoCurral(pf.value, sexoF()); });
+      pf.addEventListener('input', () => { if (!pf._bal) { pesoAuto = false; pf.style.background = ''; pf.style.color = ''; const st = $('#a_pst'); if (st) { st.textContent = '✍️ peso digitado'; st.style.color = '#455a64'; } } autoCurral(pf.value, sexoF()); });
       const bb = $('#a_balp'); if (bb) bb.onclick = () => { window.tnFechar && window.tnFechar(); pesoAuto = true; pf._trava = false; pf._verif = null; $('#a_usab')?.classList.remove('verif'); balVisual(); BAL.painel(); }; // ⚖️ sempre abre a configuração da balança (conectar, diagnóstico)
       const ub = $('#a_usab'); if (ub) ub.onclick = () => { pesoAuto = true; pf._trava = false; if (!BAL.ok()) return BAL.painel(); window.tnFechar && window.tnFechar(); pf._verif = Date.now(); pf._vb = []; ub.classList.add('verif'); if (pf.value) { pf._bal = true; pf.value = ''; pf.dispatchEvent(new Event('input', {bubbles:true})); pf._bal = false; } balVisual(); };
       if (!BAL.ok()) { const st = $('#a_pst'); if (st) st.textContent = 'balança desconectada: digite o peso'; } balVisual(); };
