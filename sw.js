@@ -48,7 +48,8 @@ self.addEventListener('fetch', e => {
   if (req.mode === 'navigate' || (u.origin === location.origin && /\/(index\.html)?$/.test(u.pathname))) {
     // pede sempre a versão mais nova da página (sem cópia velha do navegador), para o app já abrir atualizado e não precisar recarregar depois
     const nova = new Request(req.url, {cache:'no-cache', credentials:'same-origin'});
-    e.respondWith(redePrimeiro(nova, VERSAO_SW + '-app', 4000, new URL('./index.html', location.href).href).catch(() => caches.match('./index.html', {ignoreSearch:true})));
+    /* rede=1 (botão de atualizar): espera a página nova chegar inteira, sem limite de tempo, e guarda; a recarga seguinte já abre na versão nova */
+    e.respondWith(redePrimeiro(nova, VERSAO_SW + '-app', u.searchParams.has('rede') ? 0 : 4000, new URL('./index.html', location.href).href).catch(() => caches.match('./index.html', {ignoreSearch:true})));
     return;
   }
   // arquivos do próprio app
