@@ -193,7 +193,7 @@ async function capturaEmissor(e: any, forcar = false) {
       const R = await consulta(e, C, `<distNSU><ultNSU>${ult}</ultNSU></distNSU>`); st = R.cStat; mot = R.motivo;
       if (R.cStat === "138") { for (const x of R.docs) { const k = x.schema.split("_")[0]; tipos[k] = (tipos[k] || 0) + 1; novas += await grava(e, x.xml, x.schema, x.nsu); } ult = R.ult || ult; max = R.max || max; if (!R.max || ult >= R.max) break; continue; }
       if (R.cStat === "137") { ult = R.ult || ult; max = R.max || max; break; }
-      if (R.ult && R.ult > ult) ult = R.ult; if (R.max) max = R.max; espera = 55; break; // 656 consumo indevido ou outro: espera 1 h
+      if (R.max) max = R.max; espera = 55; break; /* 656 consumo indevido ou outro: NÃO avança o ultNSU (avançar pulava notas — ex.: Intergrãos 89036/89085/89129 da Kassandra) */ // 656 consumo indevido ou outro: espera 1 h
     }
     const { cienc, errC } = await cienciaEmissor(e, C);
     await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + espera * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_status: `${st} ${mot}`.trim(), ultimo_erro: errC || null, notas_novas: novas });
