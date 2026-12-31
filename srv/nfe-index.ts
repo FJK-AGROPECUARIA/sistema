@@ -187,19 +187,19 @@ async function capturaEmissor(e: any, forcar = false) {
   if (!forcar && d0?.proxima && new Date(d0.proxima) > new Date()) { let ci: any = { cienc: 0, errC: "" }; try { ci = await cienciaEmissor(e, await certDo(e.id)); } catch (x) { ci.errC = String((x as Error).message || x); }
     if (ci.errC || ci.cienc) await adm.from("nfe_dist").update({ ultimo_erro: ci.errC || null }).eq("emissor_id", e.id);
     return { emissor: e.nome, pulou: "aguardando o intervalo da SEFAZ", proxima: d0.proxima, ciencia: ci.cienc, erroCiencia: ci.errC || undefined }; }
-  const C = await certDo(e.id); let novas = 0, voltas = 0; const tipos: Record<string, number> = {}; let ult = D.ult_nsu || "000000000000000", st = "", mot = "", max = D.max_nsu || "", espera = 55; /* o agendamento roda de hora em hora (:07): 55 min garante a próxima rodada sem pular uma hora */
+  const C = await certDo(e.id); let novas = 0, voltas = 0; const tipos: Record<string, number> = {}; let ult = D.ult_nsu || "000000000000000", st = "", mot = "", max = D.max_nsu || "", espera = 62; /* a SEFAZ exige 1 h cheia entre consultas (59 min 56 s já dá 656); o agendamento roda a cada 10 min e cada titular só consulta quando passou o intervalo */
   try {
     while (voltas++ < 20) {
       const R = await consulta(e, C, `<distNSU><ultNSU>${ult}</ultNSU></distNSU>`); st = R.cStat; mot = R.motivo;
       if (R.cStat === "138") { for (const x of R.docs) { const k = x.schema.split("_")[0]; tipos[k] = (tipos[k] || 0) + 1; novas += await grava(e, x.xml, x.schema, x.nsu); } ult = R.ult || ult; max = R.max || max; if (!R.max || ult >= R.max) break; continue; }
       if (R.cStat === "137") { ult = R.ult || ult; max = R.max || max; break; }
-      if (R.max) max = R.max; espera = 55; break; /* 656 consumo indevido ou outro: NÃO avança o ultNSU (avançar pulava notas — ex.: Intergrãos 89036/89085/89129 da Kassandra) */ // 656 consumo indevido ou outro: espera 1 h
+      if (R.max) max = R.max; espera = 62; break; /* 656 consumo indevido ou outro: NÃO avança o ultNSU (avançar pulava notas — ex.: Intergrãos 89036/89085/89129 da Kassandra) */ // 656 consumo indevido ou outro: espera 1 h
     }
     const { cienc, errC } = await cienciaEmissor(e, C);
     await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + espera * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_status: `${st} ${mot}`.trim(), ultimo_erro: errC || null, notas_novas: novas });
     return { emissor: e.nome, cStat: st, motivo: mot, novas, ciencia: cienc, erroCiencia: errC || undefined, ult, max, lidos: tipos };
   } catch (err) {
-    await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + 55 * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_erro: String((err as Error).message || err).slice(0, 500) });
+    await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + 62 * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_erro: String((err as Error).message || err).slice(0, 500) });
     return { emissor: e.nome, erro: String((err as Error).message || err) };
   }
 }
