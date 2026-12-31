@@ -137,6 +137,17 @@ async function ciencia(chave: string, doc: string, C: any) {
 }
 
 // ---------- distribuição ----------
+/* nota que chega depois de já lançada no sistema (ex.: NF informada na pendência da compra): liga ao lançamento com o mesmo número e o mesmo fornecedor e marca como Lançada */
+const nmN = (x: any) => String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
+async function vinculaLancada(ch: string) {
+  try {
+    const { data: n } = await adm.from("notas_fiscais").select("id,numero,emitente_nome,emitente_doc,status,lancamento_id").eq("chave", ch).maybeSingle();
+    if (!n || n.lancamento_id || !["Nova"].includes(n.status) || !n.numero) return;
+    const { data: ls } = await adm.from("lancamentos_financeiros").select("id,pessoa,operacao,tipo").eq("documento", String(n.numero)).eq("tipo", "Pagar");
+    const ok = (ls || []).filter((l: any) => nmN(l.pessoa) === nmN(n.emitente_nome)); if (!ok.length) return;
+    await adm.from("notas_fiscais").update({ status: "Lançada", lancamento_id: ok[0].id, lancamentos_ids: ok.map((l: any) => l.id), tipo_interna: ok[0].operacao || null }).eq("id", n.id);
+  } catch (_) { /* */ }
+}
 async function grava(e: any, xml: string, schema: string, nsu: string) {
   const fz = e.fazenda_id;
   if (/^resNFe/.test(schema)) {
@@ -146,7 +157,7 @@ async function grava(e: any, xml: string, schema: string, nsu: string) {
       emitente_nome: tag(xml, "xNome"), emitente_doc: tag(xml, "CNPJ") || tag(xml, "CPF"), emitente_uf: null, destinatario_nome: e.nome, destinatario_doc: so(e.cpf_cnpj), valor_total: Number(tag(xml, "vNF")) || 0,
       situacao_sefaz: sit === "3" ? "Cancelada" : sit === "2" ? "Denegada" : "Autorizada", manifestacao: "Sem manifestação", status: sit === "3" ? "Cancelada" : sit === "2" ? "Denegada" : "Nova", completa: false,
       dados: { origem: "sefaz", nsu, schema } });
-    return 1;
+    await vinculaLancada(ch); return 1;
   }
   if (/^procNFe/.test(schema)) {
     const inf = tag(xml, "infNFe"); const ch = (xml.match(/Id="NFe(\d{44})"/) || [])[1]; if (!ch) return 0;
@@ -156,7 +167,7 @@ async function grava(e: any, xml: string, schema: string, nsu: string) {
       valor_total: Number(tag(tag(inf, "ICMSTot"), "vNF")) || 0, situacao_sefaz: "Autorizada", completa: true, xml };
     const { data: ja } = await adm.from("notas_fiscais").select("id,completa").eq("fazenda_id", fz).eq("chave", ch).maybeSingle();
     if (ja) { if (!ja.completa) await adm.from("notas_fiscais").update(row).eq("id", ja.id); return 0; }
-    await adm.from("notas_fiscais").insert({ ...row, manifestacao: "Sem manifestação", status: "Nova", dados: { origem: "sefaz", nsu, schema } }); return 1;
+    await adm.from("notas_fiscais").insert({ ...row, manifestacao: "Sem manifestação", status: "Nova", dados: { origem: "sefaz", nsu, schema } }); await vinculaLancada(ch); return 1;
   }
   if (/^(resEvento|procEventoNFe)/.test(schema)) {
     const ch = tag(xml, "chNFe"), tp = tag(xml, "tpEvento"); if (!ch) return 0;
