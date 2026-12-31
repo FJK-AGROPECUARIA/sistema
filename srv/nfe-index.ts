@@ -196,7 +196,9 @@ async function capturaEmissor(e: any, forcar = false) {
       if (R.max) max = R.max; espera = 62; break; /* 656 consumo indevido ou outro: NÃO avança o ultNSU (avançar pulava notas — ex.: Intergrãos 89036/89085/89129 da Kassandra) */ // 656 consumo indevido ou outro: espera 1 h
     }
     const { cienc, errC } = await cienciaEmissor(e, C);
-    await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + espera * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_status: `${st} ${mot}`.trim(), ultimo_erro: errC || null, notas_novas: novas });
+    /* bloqueio da SEFAZ (656): guarda o histórico (últimos 50) para o aviso no sistema */
+    let bloq: any = undefined; if (st === "656") { const ant = Array.isArray(d0?.bloqueios) ? d0.bloqueios : []; bloq = [{ em: new Date().toISOString(), motivo: mot, ult, desde: d0?.ultima_consulta || null }, ...ant].slice(0, 50); }
+    await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + espera * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_status: `${st} ${mot}`.trim(), ultimo_erro: errC || null, notas_novas: novas, ...(bloq ? { bloqueios: bloq } : {}) });
     return { emissor: e.nome, cStat: st, motivo: mot, novas, ciencia: cienc, erroCiencia: errC || undefined, ult, max, lidos: tipos };
   } catch (err) {
     await adm.from("nfe_dist").upsert({ emissor_id: e.id, ult_nsu: ult, max_nsu: max, proxima: new Date(Date.now() + 62 * 60e3).toISOString(), ultima_consulta: new Date().toISOString(), ultimo_erro: String((err as Error).message || err).slice(0, 500) });
